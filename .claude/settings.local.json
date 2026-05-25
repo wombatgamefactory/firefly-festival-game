@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell(Get-ChildItem -Recurse \"S:\\\\Dropbox\\\\dev\\\\Cardboard\\\\github\\\\firefly-festival-game\\\\src\" -File | Select-Object FullName | Sort-Object | ForEach-Object { $_.FullName.Replace\\(\"S:\\\\Dropbox\\\\dev\\\\Cardboard\\\\github\\\\firefly-festival-game\\\\\", \"\"\\) })"
+    ]
+  }
+}

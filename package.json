@@ -1,0 +1,12 @@
+{
+  "name": "firefly-festival-game",
+  "version": "0.1.0",
+  "description": "Firefly Festival — a browser-playable board game",
+  "type": "module",
+  "scripts": {
+    "dev": "npx http-server -p 8080 -c-1"
+  },
+  "devDependencies": {
+    "playwright": "^1.60.0"
+  }
+}

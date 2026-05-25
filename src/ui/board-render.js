@@ -1,0 +1,534 @@
+/**
+ * Board rendering and UI display
+ * Handles SVG board visualization, player panels, goal cards
+ */
+
+import { getIsland, getWaterBonus } from '../engine/boards.js';
+
+export function renderGameScreen(container, gameState, onPlayerAction, onUndo) {
+  const html = `
+    <div class="ff-game">
+      <!-- Left Panel: Player Info -->
+      <div class="ff-left-panel" id="leftPanel"></div>
+
+      <!-- Center: Board -->
+      <div class="ff-board-area">
+        <div style="display: flex; gap: 10px; margin-bottom: 10px;">
+          <button onclick="document.getElementById('undoBtn').click()" class="ff-button-sm">Undo</button>
+          <div id="turnInfo" style="flex: 1; padding: 10px; background: var(--bg-card); border-radius: 4px;"></div>
+        </div>
+        <div class="ff-board-svg" id="boardSvg"></div>
+      </div>
+
+      <!-- Right Panel: Goals & Info -->
+      <div class="ff-right-panel" id="rightPanel"></div>
+    </div>
+
+    <button id="undoBtn" style="display: none;" onclick=""></button>
+  `;
+
+  container.innerHTML = html;
+
+  const undoBtn = container.querySelector('#undoBtn');
+  undoBtn.onclick = onUndo;
+
+  // Render initial display
+  updateGameDisplay(gameState, container);
+}
+
+export function updateGameDisplay(gameState, container = null) {
+  if (!container) {
+    container = document.getElementById('app');
+  }
+
+  // Update turn info
+  const turnInfo = container.querySelector('#turnInfo');
+  if (turnInfo) {
+    const currentPlayer = gameState.players[gameState.currentPlayerIndex];
+    turnInfo.innerHTML = `
+      <strong style="color: var(--cream);">
+        ${currentPlayer.name}'s Turn
+        ${!currentPlayer.isHuman ? '(AI)' : '(You)'}
+      </strong>
+    `;
+  }
+
+  // Render board
+  renderBoardSimple(gameState, container.querySelector('#boardSvg'));
+
+  // Render player panels
+  renderLeftPanel(gameState, container.querySelector('#leftPanel'));
+  renderRightPanel(gameState, container.querySelector('#rightPanel'));
+}
+
+function renderBoard(gameState, svgContainer) {
+  const board = gameState.board;
+  const mapImage = board.name === '12-island' ? 'small_map.png' : 'large_map.png';
+
+  // Maintain square grid cells: aspect ratio = gridWidth:gridHeight
+  const aspectRatio = board.gridWidth / board.gridHeight;
+
+  // Create HTML overlay structure with background image
+  let html = `
+    <div class="ff-board-background" style="
+      background-image: url('${mapImage}');
+      background-size: cover;
+      background-repeat: no-repeat;
+      background-position: center;
+      background-color: var(--bg-dark);
+      aspect-ratio: ${aspectRatio};
+      width: 100%;
+    ">
+      <div class="ff-board-overlay">
+  `;
+
+  // Calculate scaling based on square grid cells
+  // Each cell width/height percentage is the same to maintain square cells
+  const cellSizePct = 100 / board.gridWidth;
+
+  // Draw bridges (behind islands)
+  for (const bridge of gameState.bridges) {
+    const connectionId = bridge.connectionId;
+    const parts = connectionId.split('-');
+    const fromIsland = gameState.islands[parts[0]];
+    const toIsland = gameState.islands[parts[1]];
+
+    if (!fromIsland || !toIsland) continue;
+
+    const x1Pct = (fromIsland.x + 1.25) * cellSizePct;
+    const y1Pct = (fromIsland.y + 1.25) * cellSizePct;
+    const x2Pct = (toIsland.x + 1.25) * cellSizePct;
+    const y2Pct = (toIsland.y + 1.25) * cellSizePct;
+
+    const player = gameState.players[bridge.ownerId];
+    const color = `var(--player-${player.color})`;
+
+    html += `
+      <svg class="ff-bridge-line" style="
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+      " viewBox="0 0 100 100" preserveAspectRatio="none">
+        <line x1="${x1Pct}" y1="${y1Pct}" x2="${x2Pct}" y2="${y2Pct}"
+              stroke="var(--player-${player.color})" stroke-width="0.5" opacity="0.8" />
+      </svg>
+    `;
+  }
+
+  // Draw islands with overlays
+  // Islands appear to be 2.5×2.5 grid cells based on visual inspection
+  const islandSizeCells = 2.5;
+
+  for (const islandDef of board.islands) {
+    const island = gameState.islands[islandDef.id];
+    const xPct = island.x * cellSizePct;
+    const yPct = island.y * cellSizePct;
+    const widthPct = islandSizeCells * cellSizePct;
+    const heightPct = islandSizeCells * cellSizePct;
+
+    // Island overlay with click target - use aspect-ratio to keep square
+    html += `
+      <div class="ff-island-overlay" data-island-id="${island.id}" style="
+        position: absolute;
+        left: ${xPct}%;
+        top: ${yPct}%;
+        width: ${widthPct}%;
+        aspect-ratio: 1;
+        border: 2px solid rgba(255, 255, 255, 0.3);
+        border-radius: 4px;
+        cursor: pointer;
+        background: rgba(0, 0, 0, 0.1);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        font-size: ${widthPct * 0.4}px;
+        font-weight: bold;
+        color: var(--cream);
+        text-shadow: 1px 1px 2px rgba(0, 0, 0, 0.8);
+      ">
+        <div>${island.id}</div>
+    `;
+
+    if (!island.isStarter && island.tile) {
+      html += `<div style="font-size: ${Math.min(widthPct, heightPct) * 0.25}px;">${island.tile.vp} VP</div>`;
+    }
+
+    // Worker count badge
+    let workerCount = 0;
+    for (const playerId in island.workers) {
+      workerCount += island.workers[playerId] || 0;
+    }
+
+    if (workerCount > 0) {
+      html += `
+        <div style="
+          position: absolute;
+          bottom: 2%;
+          background: var(--copper);
+          color: var(--cream);
+          padding: 2px 4px;
+          border-radius: 3px;
+          font-size: ${Math.min(widthPct, heightPct) * 0.2}px;
+          font-weight: bold;
+        ">
+          ${workerCount} W
+        </div>
+      `;
+    }
+
+    // Pagoda indicator
+    if (island.pagoda.floors.length > 0) {
+      const floorCount = island.pagoda.floors.length;
+      html += `
+        <div style="
+          position: absolute;
+          top: 2%;
+          right: 2%;
+          background: var(--gold);
+          color: #000;
+          width: ${Math.min(widthPct, heightPct) * 0.3}px;
+          height: ${Math.min(widthPct, heightPct) * 0.3}px;
+          border-radius: 50%;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          font-weight: bold;
+          font-size: ${Math.min(widthPct, heightPct) * 0.2}px;
+        ">
+          ${floorCount}
+        </div>
+      `;
+    }
+
+    html += `</div>`;
+  }
+
+  html += `
+      </div>
+    </div>
+  `;
+
+  svgContainer.innerHTML = html;
+}
+
+// New simpler renderBoard using individual island images
+function renderBoardSimple(gameState, svgContainer) {
+  const board = gameState.board;
+  const aspectRatio = board.gridWidth / board.gridHeight;
+
+  // Get available space from the SVG container (actual layout dimensions, not viewport)
+  const containerWidth = svgContainer.clientWidth;
+  const containerHeight = svgContainer.clientHeight;
+
+  // Calculate cell size to fit all grid cells into available space, keeping cells square
+  // Priority: ensure all grid cells are rendered, allowing minor overflow if needed
+  const cellSizePixels = Math.min(
+    containerWidth / board.gridWidth,
+    containerHeight / board.gridHeight
+  );
+
+  // Calculate actual board dimensions in pixels - must fit all cells
+  const boardWidthPx = board.gridWidth * cellSizePixels;
+  const boardHeightPx = board.gridHeight * cellSizePixels;
+
+  // Islands occupy 3×3 grid cells
+  const ISLAND_GRID_SIZE = 3;
+
+  // Create board container with pixel-based sizing
+  // Use max-width/max-height to prevent overflow while targeting calculated size
+  let html = `
+    <div class="ff-board-background" style="
+      background-color: var(--bg-dark);
+      width: ${boardWidthPx}px;
+      height: ${boardHeightPx}px;
+      max-width: 100%;
+      max-height: 100%;
+      position: relative;
+      margin: 0 auto;
+      box-sizing: border-box;
+      --cell-size: ${cellSizePixels}px;
+    ">
+  `;
+
+  // Render water cells: explicit loop to ensure all grid cells are created
+  let waterCellCount = 0;
+  for (let y = 0; y < board.gridHeight; y++) {
+    for (let x = 0; x < board.gridWidth; x++) {
+      const xPx = x * cellSizePixels;
+      const yPx = y * cellSizePixels;
+
+      html += `
+        <div style="
+          position: absolute;
+          left: ${xPx}px;
+          top: ${yPx}px;
+          width: ${cellSizePixels}px;
+          height: ${cellSizePixels}px;
+          background-image: url('images/water_pattern.png');
+          background-size: 100% 100%;
+          background-repeat: no-repeat;
+          z-index: 0;
+          pointer-events: none;
+        "></div>
+      `;
+      waterCellCount++;
+    }
+  }
+  console.log(`[renderBoardSimple] Created ${waterCellCount} water cells for ${board.gridWidth}x${board.gridHeight} grid (cellSize: ${cellSizePixels.toFixed(2)}px, board: ${boardWidthPx.toFixed(0)}x${boardHeightPx.toFixed(0)}px)`);
+
+  // Render island images: each island is 3×3 grid cells (square)
+  for (const islandDef of board.islands) {
+    const island = gameState.islands[islandDef.id];
+    const xPx = island.x * cellSizePixels;
+    const yPx = island.y * cellSizePixels;
+    const sizePx = ISLAND_GRID_SIZE * cellSizePixels;
+
+    const imagePath = `images/${island.tile.image}`;
+
+    html += `
+      <img src="${imagePath}"
+           alt="${island.id}"
+           style="
+             position: absolute;
+             left: ${xPx}px;
+             top: ${yPx}px;
+             width: ${sizePx}px;
+             height: ${sizePx}px;
+             object-fit: cover;
+             object-position: center;
+             pointer-events: none;
+             image-rendering: pixelated;
+             z-index: 1;
+           " />
+    `;
+  }
+
+  // Render bridges using pixel-based coordinates
+  html += `
+    <svg style="
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 1;
+    " viewBox="0 0 ${boardWidthPx} ${boardHeightPx}" preserveAspectRatio="none">
+  `;
+
+  for (const bridge of gameState.bridges) {
+    const parts = bridge.connectionId.split('-');
+    const fromIsland = gameState.islands[parts[0]];
+    const toIsland = gameState.islands[parts[1]];
+
+    if (!fromIsland || !toIsland) continue;
+
+    const x1 = (fromIsland.x + 1.5) * cellSizePixels;
+    const y1 = (fromIsland.y + 1.5) * cellSizePixels;
+    const x2 = (toIsland.x + 1.5) * cellSizePixels;
+    const y2 = (toIsland.y + 1.5) * cellSizePixels;
+
+    const player = gameState.players[bridge.ownerId];
+
+    html += `
+      <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"
+            stroke="var(--player-${player.color})" stroke-width="0.8" opacity="0.9" />
+    `;
+  }
+
+  html += `</svg>`;
+
+  // Render interactive overlays
+  html += `<div class="ff-board-overlay" style="z-index: 2;">`;
+
+  for (const islandDef of board.islands) {
+    const island = gameState.islands[islandDef.id];
+    const xPx = island.x * cellSizePixels;
+    const yPx = island.y * cellSizePixels;
+    const sizePx = ISLAND_GRID_SIZE * cellSizePixels;
+
+    html += `
+      <div class="ff-island-overlay" data-island-id="${island.id}" style="
+        position: absolute;
+        left: ${xPx}px;
+        top: ${yPx}px;
+        width: ${sizePx}px;
+        height: ${sizePx}px;
+        cursor: pointer;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+      ">
+    `;
+
+    // Worker count badge
+    let workerCount = 0;
+    for (const playerId in island.workers) {
+      workerCount += island.workers[playerId] || 0;
+    }
+
+    if (workerCount > 0) {
+      html += `
+        <div style="
+          position: absolute;
+          bottom: 8%;
+          background: rgba(196, 114, 58, 0.9);
+          color: var(--cream);
+          padding: 4px 8px;
+          border-radius: 4px;
+          font-size: 12px;
+          font-weight: bold;
+          border: 1px solid var(--gold);
+        ">
+          ${workerCount} W
+        </div>
+      `;
+    }
+
+    // Pagoda indicator
+    if (island.pagoda.floors.length > 0) {
+      const floorCount = island.pagoda.floors.length;
+      html += `
+        <div style="
+          position: absolute;
+          top: 8%;
+          right: 8%;
+          background: var(--gold);
+          color: #000;
+          width: 28px;
+          height: 28px;
+          border-radius: 50%;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          font-weight: bold;
+          font-size: 16px;
+          border: 2px solid var(--copper);
+        ">
+          ${floorCount}
+        </div>
+      `;
+    }
+
+    html += `</div>`;
+  }
+
+  html += `</div></div>`;
+
+  svgContainer.innerHTML = html;
+}
+
+function renderLeftPanel(gameState, container) {
+  let html = '<div style="padding: 10px;">';
+
+  html += '<h3>Players</h3>';
+
+  for (const player of gameState.players) {
+    const isActive = player.id === gameState.currentPlayerIndex;
+    const activeClass = isActive ? 'ff-player-panel--active' : '';
+
+    html += `
+      <div class="ff-player-panel ${activeClass}">
+        <h4 style="color: var(--player-${player.color});">${player.name}</h4>
+        <div class="ff-stat">
+          <span class="ff-stat-label">Score:</span>
+          <span class="ff-stat-value">${player.score}</span>
+        </div>
+        <div class="ff-stat">
+          <span class="ff-stat-label">Coins:</span>
+          <span class="ff-stat-value">${player.coins}</span>
+        </div>
+        <div class="ff-stat">
+          <span class="ff-stat-label">Fish:</span>
+          <span class="ff-stat-value">${player.fish}</span>
+        </div>
+        <div class="ff-stat">
+          <span class="ff-stat-label">Workers:</span>
+          <span class="ff-stat-value">${player.workersInPersonalSupply}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  html += '</div>';
+  container.innerHTML = html;
+}
+
+function renderRightPanel(gameState, container) {
+  let html = '<div style="padding: 10px;">';
+
+  html += '<h3>Game State</h3>';
+
+  html += `
+    <div class="ff-stat">
+      <span class="ff-stat-label">Sorin Supply:</span>
+      <span class="ff-stat-value">${gameState.sorinSupply}</span>
+    </div>
+    <div class="ff-stat">
+      <span class="ff-stat-label">Turn:</span>
+      <span class="ff-stat-value">${gameState.turnCount}</span>
+    </div>
+  `;
+
+  if (gameState.crowHolder !== null) {
+    const holder = gameState.players[gameState.crowHolder];
+    html += `
+      <div class="ff-stat" style="color: var(--copper);">
+        <span class="ff-stat-label">Crow Held By:</span>
+        <span class="ff-stat-value">${holder.name}</span>
+      </div>
+    `;
+  }
+
+  html += '<h3 style="margin-top: 20px;">Public Goals</h3>';
+  for (const stack of gameState.publicGoalStacks) {
+    html += `
+      <div class="ff-goal-stack">
+        <strong>${stack.type}</strong><br/>
+        Cards remaining: ${stack.cards.length}
+      </div>
+    `;
+  }
+
+  html += '</div>';
+  container.innerHTML = html;
+}
+
+export function renderEndScreen(container, gameState, onRestart) {
+  // Calculate final scores with bonuses
+  const scores = gameState.players.map(p => ({ ...p })).sort((a, b) => b.score - a.score);
+
+  const winner = scores[0];
+
+  const html = `
+    <div class="ff-end-screen">
+      <div class="ff-end-content">
+        <h1>Game Over!</h1>
+        <div class="ff-winner">
+          🎉 <strong>${winner.name}</strong> wins with <strong>${winner.score}</strong> VP! 🎉
+        </div>
+
+        <div class="ff-scores">
+          ${scores.map((p, idx) => `
+            <div class="ff-score-line">
+              <span>${idx + 1}. ${p.name}</span>
+              <span class="ff-score-vp">${p.score} VP</span>
+            </div>
+          `).join('')}
+        </div>
+
+        <button onclick="document.getElementById('restartBtn').click()">Play Again</button>
+      </div>
+    </div>
+
+    <button id="restartBtn" style="display: none;" onclick=""></button>
+  `;
+
+  container.innerHTML = html;
+
+  container.querySelector('#restartBtn').onclick = onRestart;
+}

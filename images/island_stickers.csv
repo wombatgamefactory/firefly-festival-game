@@ -1,0 +1,19 @@
+Card#,Version,Qty,Needed,Discussion,@Background,@pagoda,pagoda_qty,@vp,host_label,each_label,host_vp,each_vp
+1,1,3,3,Small 1,island_sticker_small.png,pagoda_horizontal.png,1+,vp_horizontal.png,,each,,1
+1,1,3,3,Small 1,island_sticker_small.png,pagoda_horizontal.png,1+,vp_horizontal.png,,each,,1
+1,1,3,3,Small 1,island_sticker_small.png,pagoda_horizontal.png,1+,vp_horizontal.png,,each,,1
+1,1,3,3,Small 2,island_sticker_small.png,pagoda_horizontal.png,1+,vp_horizontal.png,,each,,2
+1,1,3,3,Small 2,island_sticker_small.png,pagoda_horizontal.png,1+,vp_horizontal.png,,each,,2
+1,1,3,3,Small 2,island_sticker_small.png,pagoda_horizontal.png,1+,vp_horizontal.png,,each,,2
+1,1,3,3,Medium 1,island_sticker_medium.png,pagoda_horizontal.png,3+,vp_horizontal.png,,each,,3
+1,1,3,3,Medium 1,island_sticker_medium.png,pagoda_horizontal.png,3+,vp_horizontal.png,,each,,3
+1,1,3,3,Medium 1,island_sticker_medium.png,pagoda_horizontal.png,3+,vp_horizontal.png,,each,,3
+1,1,3,3,Medium 2,island_sticker_medium.png,pagoda_horizontal.png,3+,vp_horizontal.png,,each,,4
+1,1,3,3,Medium 2,island_sticker_medium.png,pagoda_horizontal.png,3+,vp_horizontal.png,,each,,4
+1,1,3,3,Medium 2,island_sticker_medium.png,pagoda_horizontal.png,3+,vp_horizontal.png,,each,,4
+1,1,3,3,Large 1,island_sticker_large.png,pagoda_horizontal.png,5,vp_horizontal.png,,each,,5
+1,1,3,3,Large 1,island_sticker_large.png,pagoda_horizontal.png,5,vp_horizontal.png,,each,,5
+1,1,3,3,Large 1,island_sticker_large.png,pagoda_horizontal.png,5,vp_horizontal.png,,each,,5
+1,1,3,3,Large 2,island_sticker_large.png,pagoda_horizontal.png,5,vp_horizontal.png,,each,,6
+1,1,3,3,Large 2,island_sticker_large.png,pagoda_horizontal.png,5,vp_horizontal.png,,each,,6
+1,1,3,3,Large 2,island_sticker_large.png,pagoda_horizontal.png,5,vp_horizontal.png,,each,,6

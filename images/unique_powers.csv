@@ -1,0 +1,4 @@
+Card#,Version,Qty,Needed,Discussion,@Background,Title,Power,@power_bg,@start_bg,starting_setup,Starting resources
+3,1,1,1,,unique_the_ascetic.png,The Ascetic,"Each time you recruit a worker, gain 2 pagodas to your personal supply. Your pagodas score double VP.",power_bg.png,start_bg.png,"+2 coins, 2 pagodas",7 coins · 0 pagodas
+6,1,1,1,,unique_the_developer.png,The Developer,"Each time you build a bridge, recruit 1 worker to one of the starting islands.",power_bg.png,,,?2 total workers
+28,1,1,1,,unique_the_raven_keeper.png,The Raven Keeper,Your end-game Raven penalty is -5 VP instead of -10 VP. Ongoing coin bonus while holding the Raven is 3 per turn instead of 2.,power_bg.png,,,4 coins · ?1 bridge piece
