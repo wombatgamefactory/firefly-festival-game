@@ -79,12 +79,13 @@ export function createGame(playerConfigs, boardConfig = null) {
     holdsKarasu: false,  // Crow token
   }));
 
-  // Place starting workers on starter islands
+  // Place starting workers on starter islands (S1 and S2)
   const starterIslands = getStarterIslands(boardConfig);
   for (let i = 0; i < playerCount; i++) {
-    const starterIsland = starterIslands[i % starterIslands.length];
-    islands[starterIsland.id].workers[i] = 2;
-    players[i].workersInPersonalSupply -= 2;
+    for (const starterIsland of starterIslands) {
+      islands[starterIsland.id].workers[i] = 2;
+      players[i].workersInPersonalSupply -= 2;
+    }
   }
 
   // Create public goal stacks
