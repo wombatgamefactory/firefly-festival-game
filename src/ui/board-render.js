@@ -224,14 +224,19 @@ function renderBoardSimple(gameState, svgContainer) {
   const containerWidth = svgContainer.clientWidth;
   const containerHeight = svgContainer.clientHeight;
 
+  // Apply safety margin to prevent clipping on small maps
+  let safetyMargin = 1.0;  // Large maps: no reduction
+  if (board.gridWidth <= 18) {
+    safetyMargin = 0.85;  // Small maps: 15% reduction to prevent clipping
+  }
+
   // Calculate cell size to fit all grid cells into available space, keeping cells square
-  // Priority: ensure all grid cells are rendered, allowing minor overflow if needed
   const cellSizePixels = Math.min(
-    containerWidth / board.gridWidth,
-    containerHeight / board.gridHeight
+    (containerWidth / board.gridWidth) * safetyMargin,
+    (containerHeight / board.gridHeight) * safetyMargin
   );
 
-  // Calculate actual board dimensions in pixels - must fit all cells
+  // Calculate actual board dimensions in pixels
   const boardWidthPx = board.gridWidth * cellSizePixels;
   const boardHeightPx = board.gridHeight * cellSizePixels;
 
