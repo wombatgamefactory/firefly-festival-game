@@ -138,22 +138,12 @@ export function buildBridge(gameState, connectionId, workerMovements = [], cells
     throw new Error('Must have a worker on one of the two islands to build a bridge');
   }
 
-  // Validate: no existing bridge on this connection
-  if (gameState.bridges.some(b => b.connectionId === connectionId)) {
-    throw new Error('Bridge already exists on this connection');
-  }
-
-  // Validate: no bridges crossing this connection (simplified check)
-  if (wouldBridgeCross(gameState, connection)) {
-    throw new Error('Bridge would cross an existing bridge');
-  }
-
   // Validate: player has bridge tokens
   if (player.bridgeTokensRemaining <= 0) {
     throw new Error('No bridge tokens remaining');
   }
 
-  // Validate: none of the cells are already occupied by a bridge
+  // Validate: none of the cells are already occupied by a bridge (different players/same player can share connection, but not cells)
   if (cells && cells.length > 0) {
     for (const cell of cells) {
       for (const existingBridge of gameState.bridges) {
@@ -168,9 +158,10 @@ export function buildBridge(gameState, connectionId, workerMovements = [], cells
     }
   }
 
-  // Place the bridge
+  // Place the bridge with a unique ID (multiple bridges can connect the same islands)
+  const bridgeId = `bridge-${player.id}-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
   gameState.bridges.push({
-    id: `${player.id}-${connectionId}`,
+    id: bridgeId,
     connectionId,
     ownerId: player.id,
     cells: cells,

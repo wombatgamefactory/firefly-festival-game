@@ -710,8 +710,10 @@ function getStartingLocations(island) {
 
 function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
   // Check if a bridge can be built from this starting location
-  // It's valid if it reaches another island via a valid board connection
-  // AND no existing bridge cells block the path
+  // It's valid if:
+  // 1. It reaches another island via a valid board connection
+  // 2. No existing bridge cells block the path
+  // 3. No other bridge uses this starting location
   const sourceIsland = gameState.board.islands.find(i => i.id === sourceIslandId);
   if (!sourceIsland) return false;
 
@@ -722,6 +724,16 @@ function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
     left: { dx: -1, dy: 0 },
     right: { dx: 1, dy: 0 },
   };
+
+  // Check if this starting location is already used by another bridge
+  for (const bridge of gameState.bridges) {
+    if (bridge.cells && bridge.cells.length > 0) {
+      const firstCell = bridge.cells[0];
+      if (firstCell.x === x && firstCell.y === y) {
+        return false; // Starting location already in use
+      }
+    }
+  }
 
   const { dx, dy } = directions[side];
   let currentX = x;
