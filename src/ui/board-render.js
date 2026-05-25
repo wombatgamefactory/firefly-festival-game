@@ -449,6 +449,10 @@ function renderBoardSimple(gameState, svgContainer) {
     " viewBox="0 0 ${boardWidthPx} ${boardHeightPx}" preserveAspectRatio="none">
   `;
 
+  // Calculate bridge width based on cell size for responsive scaling
+  const bridgeWidth = Math.max(2, cellSizePixels * 0.07);
+  const shadowWidth = bridgeWidth + 2;
+
   for (const bridge of gameState.bridges) {
     const parts = bridge.connectionId.split('-');
     const fromIsland = gameState.islands[parts[0]];
@@ -463,9 +467,16 @@ function renderBoardSimple(gameState, svgContainer) {
 
     const player = gameState.players[bridge.ownerId];
 
+    // Shadow line for contrast
     html += `
       <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"
-            stroke="var(--player-${player.color})" stroke-width="0.8" opacity="0.9" />
+            stroke="rgba(0,0,0,0.5)" stroke-width="${shadowWidth}" opacity="0.4" />
+    `;
+
+    // Main colored line
+    html += `
+      <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"
+            stroke="var(--player-${player.color})" stroke-width="${bridgeWidth}" opacity="1" />
     `;
   }
 
@@ -475,6 +486,28 @@ function renderBoardSimple(gameState, svgContainer) {
   html += `<div class="ff-board-overlay" style="z-index: 2;">`;
 
   const currentActionMode = getActionModeInfo();
+  const modeInfoDiv = document.getElementById('actionModeInfo');
+  const actionModeData = modeInfoDiv ? JSON.parse(modeInfoDiv.dataset.actionModeData || '{}') : {};
+
+  // Determine which islands are selectable (especially for bridge mode with source selected)
+  let selectableIslands = new Set();
+  let sourceIsland = null;
+  if (currentActionMode === 'bridge' && actionModeData.fromIslandId) {
+    sourceIsland = actionModeData.fromIslandId;
+    const adjacentIslands = getAdjacentIslands(gameState, sourceIsland);
+    selectableIslands = new Set(adjacentIslands);
+  } else if (currentActionMode) {
+    // For other modes, all islands are selectable
+    for (const islandDef of board.islands) {
+      selectableIslands.add(islandDef.id);
+    }
+  }
+
+  // Calculate sizing based on cell size for responsive scaling
+  const floorSize = Math.max(8, Math.min(14, cellSizePixels * 0.22));
+  const floorHeight = Math.round(floorSize * 0.55);
+  const workerSize = Math.max(8, Math.min(13, cellSizePixels * 0.20));
+  const sorinSize = Math.round(floorSize * 1.3);
 
   for (const islandDef of board.islands) {
     const island = gameState.islands[islandDef.id];
@@ -482,7 +515,13 @@ function renderBoardSimple(gameState, svgContainer) {
     const yPx = island.y * cellSizePixels;
     const sizePx = ISLAND_GRID_SIZE * cellSizePixels;
 
-    const islandClass = currentActionMode ? 'ff-island-overlay--selectable' : '';
+    let islandClass = '';
+    if (selectableIslands.has(island.id)) {
+      islandClass = 'ff-island-overlay--selectable';
+    }
+    if (sourceIsland === island.id) {
+      islandClass += ' ff-island-overlay--source';
+    }
 
     html += `
       <div class="ff-island-overlay ${islandClass}" data-island-id="${island.id}" style="
@@ -491,62 +530,79 @@ function renderBoardSimple(gameState, svgContainer) {
         top: ${yPx}px;
         width: ${sizePx}px;
         height: ${sizePx}px;
-        cursor: ${currentActionMode ? 'pointer' : 'default'};
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
+        cursor: ${selectableIslands.has(island.id) ? 'pointer' : 'default'};
       ">
     `;
 
-    // Worker count badge
-    let workerCount = 0;
-    for (const playerId in island.workers) {
-      workerCount += island.workers[playerId] || 0;
-    }
+    // Bottom zone container (40% height) for pagoda and workers
+    const bottomZoneTop = sizePx * 0.6;
+    const bottomZoneHeight = sizePx * 0.4;
 
-    if (workerCount > 0) {
-      html += `
-        <div style="
-          position: absolute;
-          bottom: 8%;
-          background: rgba(196, 114, 58, 0.9);
-          color: var(--cream);
-          padding: 4px 8px;
-          border-radius: 4px;
-          font-size: 12px;
-          font-weight: bold;
-          border: 1px solid var(--gold);
-        ">
-          ${workerCount} W
-        </div>
-      `;
-    }
+    html += `<div style="position: absolute; left: 0; top: ${bottomZoneTop}px; width: 100%; height: ${bottomZoneHeight}px; display: flex; gap: 4px; padding: 4px; box-sizing: border-box;">`;
 
-    // Pagoda indicator
+    // Pagoda tower (left side, ~30% width)
+    const pagodaWidth = sizePx * 0.3;
+    html += `<div style="flex: 0 0 ${pagodaWidth}px; display: flex; flex-direction: column-reverse; align-items: center; justify-content: flex-end; gap: 1px;">`;
+
+    // Render pagoda floors from bottom to top (visually)
     if (island.pagoda.floors.length > 0) {
-      const floorCount = island.pagoda.floors.length;
+      for (const floor of island.pagoda.floors) {
+        const playerColor = gameState.players[floor.playerId].color;
+        html += `
+          <div style="
+            width: ${floorSize}px;
+            height: ${floorHeight}px;
+            background: var(--player-${playerColor});
+            border: 1px solid rgba(0,0,0,0.4);
+          "></div>
+        `;
+      }
+
+      // Sorin cap above the topmost floor
+      if (island.pagoda.sorinCapped) {
+        html += `
+          <div style="
+            font-size: ${sorinSize}px;
+            color: var(--gold);
+            line-height: 1;
+            margin-top: 2px;
+            text-shadow: 0 0 2px rgba(0,0,0,0.5);
+          ">★</div>
+        `;
+      }
+    }
+
+    html += `</div>`;
+
+    // Worker cluster (right side, ~60% width)
+    const workerWidth = sizePx * 0.6;
+    html += `<div style="flex: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 2px;">`;
+
+    // Expand workers: { playerId: count } → flat array
+    const workerArray = [];
+    for (const playerId in island.workers) {
+      const count = island.workers[playerId] || 0;
+      for (let i = 0; i < count; i++) {
+        workerArray.push(parseInt(playerId));
+      }
+    }
+
+    // Render worker circles
+    for (const playerId of workerArray) {
+      const playerColor = gameState.players[playerId].color;
       html += `
         <div style="
-          position: absolute;
-          top: 8%;
-          right: 8%;
-          background: var(--gold);
-          color: #000;
-          width: 28px;
-          height: 28px;
+          width: ${workerSize}px;
+          height: ${workerSize}px;
           border-radius: 50%;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          font-weight: bold;
-          font-size: 16px;
-          border: 2px solid var(--copper);
-        ">
-          ${floorCount}
-        </div>
+          background: var(--player-${playerColor});
+          border: 1px solid white;
+          flex-shrink: 0;
+        "></div>
       `;
     }
+
+    html += `</div></div>`;
 
     html += `</div>`;
   }
@@ -567,6 +623,18 @@ function renderBoardSimple(gameState, svgContainer) {
       });
     });
   }
+}
+
+function getAdjacentIslands(gameState, islandId) {
+  const adjacent = [];
+  for (const connection of gameState.board.connections) {
+    if (connection.from === islandId) {
+      adjacent.push(connection.to);
+    } else if (connection.to === islandId) {
+      adjacent.push(connection.from);
+    }
+  }
+  return adjacent;
 }
 
 function renderLeftPanel(gameState, container) {
@@ -596,6 +664,14 @@ function renderLeftPanel(gameState, container) {
         <div class="ff-stat">
           <span class="ff-stat-label">Workers:</span>
           <span class="ff-stat-value">${player.workersInPersonalSupply}</span>
+        </div>
+        <div class="ff-stat">
+          <span class="ff-stat-label">Bridges:</span>
+          <span class="ff-stat-value">${player.bridgeTokensRemaining}</span>
+        </div>
+        <div class="ff-stat">
+          <span class="ff-stat-label">Pagoda:</span>
+          <span class="ff-stat-value">${player.pagodaFloorsRemaining}</span>
         </div>
       </div>
     `;
