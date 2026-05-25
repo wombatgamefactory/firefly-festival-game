@@ -178,7 +178,7 @@ export function buildBridge(gameState, connectionId, workerMovements = [], cells
     for (const cell of cells) {
       const bonus = getWaterBonus(gameState.board, cell.x, cell.y);
       if (bonus) {
-        collectWaterBonus(gameState, player, bonus);
+        collectWaterBonus(gameState, player, bonus, connection.to);
       }
     }
   }
@@ -760,9 +760,10 @@ function findWaterBonusesOnConnection(gameState, fromIsland, toIsland) {
   return bonusCoords;
 }
 
-function collectWaterBonus(gameState, player, bonus) {
+function collectWaterBonus(gameState, player, bonus, destinationIslandId = null) {
   /**
    * Award a water bonus to the player
+   * destinationIslandId: if provided (during bridge building), new workers are placed on this island
    */
   switch (bonus.type) {
     case '$2':
@@ -777,8 +778,12 @@ function collectWaterBonus(gameState, player, bonus) {
       break;
 
     case 'W':
-      // Extra worker - add to personal supply
-      player.workersInPersonalSupply += 1;
+      // Extra worker - place on destination island if provided, otherwise add to personal supply
+      if (destinationIslandId) {
+        gameState.islands[destinationIslandId].workers[player.id] = (gameState.islands[destinationIslandId].workers[player.id] || 0) + 1;
+      } else {
+        player.workersInPersonalSupply += 1;
+      }
       break;
 
     case 'PG':
