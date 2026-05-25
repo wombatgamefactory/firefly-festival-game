@@ -679,6 +679,18 @@ svg.ff-board {
   transition: all 0.2s ease;
 }
 
+/* Animations */
+@keyframes ff-pulse-bridge {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.6;
+    transform: scale(1.2);
+  }
+}
+
 /* Scrollbars */
 ::-webkit-scrollbar {
   width: 8px;

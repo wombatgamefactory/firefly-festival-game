@@ -620,7 +620,7 @@ function renderBoardSimple(gameState, svgContainer) {
         const xPx = loc.x * cellSizePixels + cellSizePixels * 0.5;
         const yPx = loc.y * cellSizePixels + cellSizePixels * 0.5;
 
-        const locSizePx = cellSizePixels * 0.4;
+        const locSizePx = cellSizePixels * 0.6;
         html += `
           <div class="ff-starting-location"
                data-location-index="${startingLocations.indexOf(loc)}"
@@ -630,13 +630,21 @@ function renderBoardSimple(gameState, svgContainer) {
                  top: ${yPx - locSizePx / 2}px;
                  width: ${locSizePx}px;
                  height: ${locSizePx}px;
-                 background: rgba(255, 200, 0, 0.8);
-                 border: 2px solid var(--gold);
-                 border-radius: 50%;
                  cursor: pointer;
                  z-index: 10;
-                 box-shadow: 0 0 8px rgba(255, 200, 0, 0.6);
+                 display: flex;
+                 align-items: center;
+                 justify-content: center;
+                 animation: ff-pulse-bridge 1.5s ease-in-out infinite;
                ">
+            <img src="images/bridge.png"
+                 alt="Bridge starting location"
+                 style="
+                   width: 100%;
+                   height: 100%;
+                   object-fit: contain;
+                   filter: drop-shadow(0 0 4px rgba(255, 200, 0, 0.8));
+                 " />
           </div>
         `;
       }
