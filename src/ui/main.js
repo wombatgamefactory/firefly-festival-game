@@ -127,30 +127,35 @@ function onPlayerAction(actionOrType) {
 
   // Handle action mode selections (e.g., selecting an island for pagoda building)
   if (currentActionMode && action.type === 'selectIsland') {
-    // Bridge mode needs special two-step handling
+    // Bridge mode needs special three-step handling
     if (currentActionMode === 'bridge') {
       if (!actionModeData.fromIslandId) {
         // First click: select source island
         actionModeData.fromIslandId = action.islandId;
+        actionModeData.phase = 'selectStartingLocation';
         storeActionModeData();
-        setActionModeInfo('bridge', `Selected ${action.islandId}. Click a connected island to build a bridge.`);
+        setActionModeInfo('bridge', `Selected ${action.islandId}. Click a starting location on the edge.`);
         updateGameDisplay(gameState);
         return;
-      } else {
-        // Second click: select destination island
-        if (action.islandId === actionModeData.fromIslandId) {
-          alert('Click a different island');
-          return;
-        }
-        const connectionId = findConnectionBetween(gameState, actionModeData.fromIslandId, action.islandId);
-        if (!connectionId) {
-          alert('No valid connection between these islands');
-          return;
-        }
-        actionModeData.selectedConnectionId = connectionId;
-        completeActionMode();
+      }
+    }
+  }
+
+  // Handle starting location selection for bridge
+  if (currentActionMode === 'bridge' && action.type === 'selectStartingLocation') {
+    const { fromIslandId, phase } = actionModeData;
+    if (phase === 'selectStartingLocation' && fromIslandId) {
+      const startingLocation = action.startingLocation;
+      const connectionId = findConnectionIdFromStartingLocation(gameState, fromIslandId, startingLocation);
+
+      if (!connectionId) {
+        alert('Cannot build a bridge from this location');
         return;
       }
+
+      actionModeData.selectedConnectionId = connectionId;
+      completeActionMode();
+      return;
     }
 
     // Other modes: single island selection
@@ -275,6 +280,86 @@ function storeActionModeData() {
   if (modeInfo) {
     modeInfo.dataset.actionModeData = JSON.stringify(actionModeData);
   }
+}
+
+function getStartingLocations(island) {
+  // Return 12 possible starting locations around a 3x3 island
+  // Each side has 3 locations (at x offsets 0, 1, 2)
+  const { x, y } = island;
+  return [
+    // Top side (y - 1)
+    { x: x, y: y - 1, side: 'top', offset: 0 },
+    { x: x + 1, y: y - 1, side: 'top', offset: 1 },
+    { x: x + 2, y: y - 1, side: 'top', offset: 2 },
+    // Right side (x + 3)
+    { x: x + 3, y: y, side: 'right', offset: 0 },
+    { x: x + 3, y: y + 1, side: 'right', offset: 1 },
+    { x: x + 3, y: y + 2, side: 'right', offset: 2 },
+    // Bottom side (y + 3)
+    { x: x + 2, y: y + 3, side: 'bottom', offset: 0 },
+    { x: x + 1, y: y + 3, side: 'bottom', offset: 1 },
+    { x: x, y: y + 3, side: 'bottom', offset: 2 },
+    // Left side (x - 1)
+    { x: x - 1, y: y + 2, side: 'left', offset: 0 },
+    { x: x - 1, y: y + 1, side: 'left', offset: 1 },
+    { x: x - 1, y: y, side: 'left', offset: 2 },
+  ];
+}
+
+function findDestinationIslandFromStartingLocation(gameState, sourceIslandId, startingLocation) {
+  // Trace a line from starting location until hitting another island
+  const sourceIsland = gameState.board.islands.find(i => i.id === sourceIslandId);
+  const { x, y, side } = startingLocation;
+
+  // Direction vectors for each side
+  const directions = {
+    top: { dx: 0, dy: -1 },
+    bottom: { dx: 0, dy: 1 },
+    left: { dx: -1, dy: 0 },
+    right: { dx: 1, dy: 0 },
+  };
+
+  const { dx, dy } = directions[side];
+  let currentX = x;
+  let currentY = y;
+
+  // Trace until we hit an island
+  const visited = new Set();
+  while (true) {
+    currentX += dx;
+    currentY += dy;
+
+    const key = `${currentX},${currentY}`;
+    if (visited.has(key)) break; // Avoid infinite loops
+    visited.add(key);
+
+    // Check if we've reached another island
+    for (const island of gameState.board.islands) {
+      const { x: ix, y: iy } = island;
+      if (currentX >= ix && currentX < ix + 3 && currentY >= iy && currentY < iy + 3) {
+        if (island.id !== sourceIslandId) {
+          return island.id; // Found destination island
+        }
+      }
+    }
+
+    // Stop if we're way out of bounds
+    if (Math.abs(currentX) > 50 || Math.abs(currentY) > 50) break;
+  }
+
+  return null; // No destination island found
+}
+
+function findConnectionIdFromStartingLocation(gameState, sourceIslandId, startingLocation) {
+  // Find the connection ID that would be created from this starting location
+  const destIslandId = findDestinationIslandFromStartingLocation(gameState, sourceIslandId, startingLocation);
+  if (!destIslandId) return null;
+
+  // Find the connection between source and destination
+  return gameState.board.connections.find(
+    c => (c.from === sourceIslandId && c.to === destIslandId) ||
+         (c.from === destIslandId && c.to === sourceIslandId)
+  )?.id;
 }
 
 function findConnectionBetween(gameState, islandIdA, islandIdB) {

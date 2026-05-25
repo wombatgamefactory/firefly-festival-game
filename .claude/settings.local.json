@@ -3,7 +3,9 @@
     "allow": [
       "PowerShell(Get-ChildItem -Recurse \"S:\\\\Dropbox\\\\dev\\\\Cardboard\\\\github\\\\firefly-festival-game\\\\src\" -File | Select-Object FullName | Sort-Object | ForEach-Object { $_.FullName.Replace\\(\"S:\\\\Dropbox\\\\dev\\\\Cardboard\\\\github\\\\firefly-festival-game\\\\\", \"\"\\) })",
       "Bash(npm run *)",
-      "Bash(curl -s http://localhost:8080)"
+      "Bash(curl -s http://localhost:8080)",
+      "Bash(Get-ChildItem -Path . -Type Directory)",
+      "Bash(Select-Object Name)"
     ]
   }
 }

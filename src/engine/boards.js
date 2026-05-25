@@ -1,14 +1,16 @@
 /**
  * Board definitions for Firefly Festival
- * Grid coordinates map to actual board positions (0-15 × 0-11 for 12-island, 0-18 × 0-11 for 18-island)
+ * Grid coordinates map to actual board positions (0-17 × 0-13 for 12-island, 0-20 × 0-15 for 18-island)
  * Each island occupies a 3×3 block, identified by its top-left corner
  */
+
+import { SMALL_MAP_WATER_BONUSES, LARGE_MAP_WATER_BONUSES } from './water-bonuses.js';
 
 export const BOARD_12 = {
   name: '12-island',
   playerRange: [2, 3],
-  gridWidth: 16,
-  gridHeight: 12,
+  gridWidth: 18,
+  gridHeight: 14,
   sorinCount: 8,
   islands: [
     // Grid positions (top-left corner of 3×3 block)
@@ -44,31 +46,7 @@ export const BOARD_12 = {
     { id: 'I-J', from: 'I', to: 'J' },
     { id: 'J-S2', from: 'J', to: 'S2' },
   ],
-  waterBonuses: [
-    { x: 3, y: 0, type: 'W', reward: 'worker' },
-    { x: 3, y: 1, type: 'PG', reward: 'privateGoal' },
-    { x: 8, y: 1, type: '$2', reward: 'coins', amount: 2 },
-    { x: 12, y: 2, type: '$2', reward: 'coins', amount: 2 },
-    { x: 0, y: 3, type: '$2', reward: 'coins', amount: 2 },
-    { x: 5, y: 3, type: 'W', reward: 'worker' },
-    { x: 7, y: 3, type: 'W', reward: 'worker' },
-    { x: 2, y: 4, type: '5VP', reward: 'vp', amount: 5 },
-    { x: 10, y: 4, type: 'W', reward: 'worker' },
-    { x: 7, y: 5, type: 'PG', reward: 'privateGoal' },
-    { x: 14, y: 5, type: '$2', reward: 'coins', amount: 2 },
-    { x: 15, y: 5, type: 'PG', reward: 'privateGoal' },
-    { x: 11, y: 6, type: 'W', reward: 'worker' },
-    { x: 4, y: 7, type: '$2', reward: 'coins', amount: 2 },
-    { x: 6, y: 7, type: '7VP', reward: 'vp', amount: 7 },
-    { x: 1, y: 8, type: 'W', reward: 'worker' },
-    { x: 7, y: 8, type: '5VP', reward: 'vp', amount: 5 },
-    { x: 10, y: 8, type: '$2', reward: 'coins', amount: 2 },
-    { x: 11, y: 8, type: 'W', reward: 'worker' },
-    { x: 8, y: 9, type: '5VP', reward: 'vp', amount: 5 },
-    { x: 15, y: 9, type: 'PG', reward: 'privateGoal' },
-    { x: 4, y: 10, type: '$2', reward: 'coins', amount: 2 },
-    { x: 6, y: 10, type: 'PG', reward: 'privateGoal' },
-  ],
+  waterBonuses: SMALL_MAP_WATER_BONUSES,
   chainBonusTable: [
     [4, 5],   // 4 islands = 5 VP
     [6, 10],  // 6 islands = 10 VP
@@ -142,43 +120,7 @@ export const BOARD_18 = {
     { id: 'O-P', from: 'O', to: 'P' },
     { id: 'P-S2', from: 'P', to: 'S2' },
   ],
-  waterBonuses: [
-    { x: 8, y: 0, type: '7VP', reward: 'vp', amount: 7 },
-    { x: 4, y: 1, type: '5VP', reward: 'vp', amount: 5 },
-    { x: 15, y: 1, type: '$2', reward: 'coins', amount: 2 },
-    { x: 3, y: 2, type: '$2', reward: 'coins', amount: 2 },
-    { x: 11, y: 2, type: 'W', reward: 'worker' },
-    { x: 17, y: 3, type: '7VP', reward: 'vp', amount: 7 },
-    { x: 9, y: 4, type: 'W', reward: 'worker' },
-    { x: 13, y: 4, type: 'W', reward: 'worker' },
-    { x: 14, y: 4, type: '$2', reward: 'coins', amount: 2 },
-    { x: 0, y: 5, type: '7VP', reward: 'vp', amount: 7 },
-    { x: 4, y: 5, type: '$2', reward: 'coins', amount: 2 },
-    { x: 6, y: 5, type: 'PG', reward: 'privateGoal' },
-    { x: 8, y: 5, type: 'W', reward: 'worker' },
-    { x: 14, y: 5, type: 'PG', reward: 'privateGoal' },
-    { x: 1, y: 7, type: 'PG', reward: 'privateGoal' },
-    { x: 8, y: 7, type: '5VP', reward: 'vp', amount: 5 },
-    { x: 11, y: 7, type: 'PG', reward: 'privateGoal' },
-    { x: 18, y: 7, type: 'PG', reward: 'privateGoal' },
-    { x: 3, y: 8, type: 'PG', reward: 'privateGoal' },
-    { x: 8, y: 8, type: '$2', reward: 'coins', amount: 2 },
-    { x: 15, y: 8, type: 'W', reward: 'worker' },
-    { x: 20, y: 8, type: '5VP', reward: 'vp', amount: 5 },
-    { x: 5, y: 9, type: 'W', reward: 'worker' },
-    { x: 12, y: 9, type: 'W', reward: 'worker' },
-    { x: 8, y: 10, type: 'PG', reward: 'privateGoal' },
-    { x: 16, y: 10, type: 'PG', reward: 'privateGoal' },
-    { x: 1, y: 11, type: '$2', reward: 'coins', amount: 2 },
-    { x: 7, y: 11, type: '$2', reward: 'coins', amount: 2 },
-    { x: 3, y: 12, type: '$2', reward: 'coins', amount: 2 },
-    { x: 13, y: 12, type: '$2', reward: 'coins', amount: 2 },
-    { x: 14, y: 12, type: 'PG', reward: 'privateGoal' },
-    { x: 11, y: 13, type: '$2', reward: 'coins', amount: 2 },
-    { x: 17, y: 13, type: '$2', reward: 'coins', amount: 2 },
-    { x: 5, y: 14, type: '5VP', reward: 'vp', amount: 5 },
-    { x: 16, y: 15, type: 'W', reward: 'worker' },
-  ],
+  waterBonuses: LARGE_MAP_WATER_BONUSES,
   chainBonusTable: [
     [4, 5],    // 4 islands = 5 VP
     [6, 10],   // 6 islands = 10 VP

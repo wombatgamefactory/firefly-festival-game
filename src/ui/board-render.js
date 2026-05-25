@@ -607,6 +607,42 @@ function renderBoardSimple(gameState, svgContainer) {
     html += `</div>`;
   }
 
+  // Render starting locations for bridge mode
+  if (currentActionMode === 'bridge' && actionModeData.fromIslandId) {
+    const sourceIsland = board.islands.find(i => i.id === actionModeData.fromIslandId);
+    if (sourceIsland) {
+      const startingLocations = getStartingLocations(sourceIsland);
+
+      for (const loc of startingLocations) {
+        const isValid = isValidStartingLocation(gameState, actionModeData.fromIslandId, loc);
+        if (!isValid) continue; // Only render valid locations
+
+        const xPx = loc.x * cellSizePixels + cellSizePixels * 0.5;
+        const yPx = loc.y * cellSizePixels + cellSizePixels * 0.5;
+
+        const locSizePx = cellSizePixels * 0.4;
+        html += `
+          <div class="ff-starting-location"
+               data-location-index="${startingLocations.indexOf(loc)}"
+               style="
+                 position: absolute;
+                 left: ${xPx - locSizePx / 2}px;
+                 top: ${yPx - locSizePx / 2}px;
+                 width: ${locSizePx}px;
+                 height: ${locSizePx}px;
+                 background: rgba(255, 200, 0, 0.8);
+                 border: 2px solid var(--gold);
+                 border-radius: 50%;
+                 cursor: pointer;
+                 z-index: 10;
+                 box-shadow: 0 0 8px rgba(255, 200, 0, 0.6);
+               ">
+          </div>
+        `;
+      }
+    }
+  }
+
   html += `</div></div>`;
 
   svgContainer.innerHTML = html;
@@ -623,6 +659,23 @@ function renderBoardSimple(gameState, svgContainer) {
       });
     });
   }
+
+  // Attach starting location click handlers
+  if (currentActionMode === 'bridge' && actionModeData.fromIslandId && svgContainer._onPlayerAction) {
+    svgContainer.querySelectorAll('.ff-starting-location').forEach(loc => {
+      loc.addEventListener('click', (e) => {
+        const sourceIsland = board.islands.find(i => i.id === actionModeData.fromIslandId);
+        const startingLocations = getStartingLocations(sourceIsland);
+        const locIndex = parseInt(e.currentTarget.dataset.locationIndex);
+        const startingLocation = startingLocations[locIndex];
+
+        svgContainer._onPlayerAction({
+          type: 'selectStartingLocation',
+          startingLocation: startingLocation,
+        });
+      });
+    });
+  }
 }
 
 function getAdjacentIslands(gameState, islandId) {
@@ -635,6 +688,79 @@ function getAdjacentIslands(gameState, islandId) {
     }
   }
   return adjacent;
+}
+
+function getStartingLocations(island) {
+  // Return 12 possible starting locations around a 3x3 island
+  const { x, y } = island;
+  return [
+    // Top side (y - 1)
+    { x: x, y: y - 1, side: 'top', offset: 0 },
+    { x: x + 1, y: y - 1, side: 'top', offset: 1 },
+    { x: x + 2, y: y - 1, side: 'top', offset: 2 },
+    // Right side (x + 3)
+    { x: x + 3, y: y, side: 'right', offset: 0 },
+    { x: x + 3, y: y + 1, side: 'right', offset: 1 },
+    { x: x + 3, y: y + 2, side: 'right', offset: 2 },
+    // Bottom side (y + 3)
+    { x: x + 2, y: y + 3, side: 'bottom', offset: 0 },
+    { x: x + 1, y: y + 3, side: 'bottom', offset: 1 },
+    { x: x, y: y + 3, side: 'bottom', offset: 2 },
+    // Left side (x - 1)
+    { x: x - 1, y: y + 2, side: 'left', offset: 0 },
+    { x: x - 1, y: y + 1, side: 'left', offset: 1 },
+    { x: x - 1, y: y, side: 'left', offset: 2 },
+  ];
+}
+
+function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
+  // Check if a bridge can be built from this starting location
+  // It's valid if it reaches another island via a valid board connection
+  const sourceIsland = gameState.board.islands.find(i => i.id === sourceIslandId);
+  if (!sourceIsland) return false;
+
+  const { x, y, side } = startingLocation;
+  const directions = {
+    top: { dx: 0, dy: -1 },
+    bottom: { dx: 0, dy: 1 },
+    left: { dx: -1, dy: 0 },
+    right: { dx: 1, dy: 0 },
+  };
+
+  const { dx, dy } = directions[side];
+  let currentX = x;
+  let currentY = y;
+
+  // Trace until we hit an island
+  const visited = new Set();
+  while (true) {
+    currentX += dx;
+    currentY += dy;
+
+    const key = `${currentX},${currentY}`;
+    if (visited.has(key)) break;
+    visited.add(key);
+
+    // Check if we've reached another island
+    for (const island of gameState.board.islands) {
+      const { x: ix, y: iy } = island;
+      if (currentX >= ix && currentX < ix + 3 && currentY >= iy && currentY < iy + 3) {
+        if (island.id !== sourceIslandId) {
+          // Check if a connection exists between source and destination
+          const hasConnection = gameState.board.connections.some(
+            c => (c.from === sourceIslandId && c.to === island.id) ||
+                 (c.from === island.id && c.to === sourceIslandId)
+          );
+          return hasConnection;
+        }
+      }
+    }
+
+    // Stop if we're way out of bounds
+    if (Math.abs(currentX) > 50 || Math.abs(currentY) > 50) break;
+  }
+
+  return false;
 }
 
 function renderLeftPanel(gameState, container) {
