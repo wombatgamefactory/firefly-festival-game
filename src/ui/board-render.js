@@ -714,9 +714,11 @@ function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
   // 1. It reaches another island via a valid board connection
   // 2. No existing bridge cells block the path
   // 3. No other bridge uses this starting location
+  // 4. Player has enough coins (each cell costs $1)
   const sourceIsland = gameState.board.islands.find(i => i.id === sourceIslandId);
   if (!sourceIsland) return false;
 
+  const currentPlayer = gameState.players[gameState.currentPlayerIndex];
   const { x, y, side } = startingLocation;
   const directions = {
     top: { dx: 0, dy: -1 },
@@ -749,8 +751,16 @@ function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
     }
   }
 
+  // Calculate path to determine cost
+  const pathCells = [];
+  pathCells.push({ x: currentX, y: currentY }); // Starting location
+
   // Trace until we hit an island
   const visited = new Set();
+  visited.add(`${currentX},${currentY}`);
+  let reachesIsland = false;
+  let foundConnection = false;
+
   while (true) {
     currentX += dx;
     currentY += dy;
@@ -765,6 +775,7 @@ function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
     }
 
     // Check if we've reached another island
+    let hitIsland = false;
     for (const island of gameState.board.islands) {
       const { x: ix, y: iy } = island;
       if (currentX >= ix && currentX < ix + 3 && currentY >= iy && currentY < iy + 3) {
@@ -774,16 +785,31 @@ function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
             c => (c.from === sourceIslandId && c.to === island.id) ||
                  (c.from === island.id && c.to === sourceIslandId)
           );
-          return hasConnection;
+          if (hasConnection) {
+            reachesIsland = true;
+            foundConnection = true;
+            hitIsland = true;
+          }
         }
       }
     }
+
+    if (reachesIsland) break; // Stop before entering the destination island
+
+    // Add this cell to path
+    pathCells.push({ x: currentX, y: currentY });
 
     // Stop if we're way out of bounds
     if (Math.abs(currentX) > 50 || Math.abs(currentY) > 50) break;
   }
 
-  return false;
+  // Check if player has enough coins for this bridge (1 coin per cell)
+  const bridgeCost = pathCells.length;
+  if (currentPlayer.coins < bridgeCost) {
+    return false; // Not enough coins
+  }
+
+  return foundConnection;
 }
 
 function renderLeftPanel(gameState, container) {

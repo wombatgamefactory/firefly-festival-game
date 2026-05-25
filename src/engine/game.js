@@ -169,6 +169,10 @@ export function buildBridge(gameState, connectionId, workerMovements = [], cells
 
   player.bridgeTokensRemaining--;
 
+  // Deduct cost: 1 coin per cell
+  const bridgeCost = cells ? cells.length : 0;
+  player.coins -= bridgeCost;
+
   // Collect water bonuses on this connection
   // Check the midpoint between the two islands for water bonuses
   const from = gameState.islands[connection.from];
