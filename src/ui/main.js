@@ -236,16 +236,25 @@ function completeActionMode() {
 
     // Execute action
     executeAction(gameState, action);
+
+    // Clear action mode BEFORE re-rendering so UI reflects cleared state
+    setActionModeInfo(null);
+    currentActionMode = null;
+    actionModeData = {};
+
     updateGameDisplay(gameState);
   } catch (e) {
     alert(e.message);
     undoStack.pop();
-    updateGameDisplay(gameState);
-  } finally {
+
+    // Clear action mode even on error
     setActionModeInfo(null);
-    isProcessing = false;
     currentActionMode = null;
     actionModeData = {};
+
+    updateGameDisplay(gameState);
+  } finally {
+    isProcessing = false;
   }
 }
 
