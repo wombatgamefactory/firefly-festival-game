@@ -172,17 +172,13 @@ export function buildBridge(gameState, connectionId, workerMovements = [], cells
   player.bridgeTokensRemaining -= bridgeCost;
   player.coins -= bridgeCost;
 
-  // Collect water bonuses on this connection
-  // Check the midpoint between the two islands for water bonuses
-  const from = gameState.islands[connection.from];
-  const to = gameState.islands[connection.to];
-
-  // Calculate the midpoint (approximate - for now, check nearby coordinates)
-  const bonusCoords = findWaterBonusesOnConnection(gameState.board, from, to);
-  for (const bonusCoord of bonusCoords) {
-    const bonus = getWaterBonus(gameState.board, bonusCoord.x, bonusCoord.y);
-    if (bonus) {
-      collectWaterBonus(gameState, player, bonus);
+  // Collect water bonuses: only if bridge cells are placed exactly on bonus tiles
+  if (cells && cells.length > 0) {
+    for (const cell of cells) {
+      const bonus = getWaterBonus(gameState.board, cell.x, cell.y);
+      if (bonus) {
+        collectWaterBonus(gameState, player, bonus);
+      }
     }
   }
 
