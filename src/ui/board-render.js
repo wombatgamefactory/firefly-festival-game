@@ -462,7 +462,7 @@ function renderBoardSimple(gameState, svgContainer) {
       const workerCount = gameState.islands[islandDef.id].workers[currentPlayer.id] || 0;
       if (workerCount > 0) {
         selectableIslands.add(islandDef.id);
-        islandsWithWorkers.add(islandDef.id);
+        // Don't add to islandsWithWorkers for bridge mode - we want selectable class, not has-worker
       }
     }
   } else if (currentActionMode) {
@@ -662,7 +662,7 @@ function renderBoardSimple(gameState, svgContainer) {
 
   // Attach island overlay click handlers
   if (currentActionMode && svgContainer._onPlayerAction) {
-    svgContainer.querySelectorAll('.ff-island-overlay--selectable').forEach(overlay => {
+    svgContainer.querySelectorAll('.ff-island-overlay--selectable, .ff-island-overlay--has-worker').forEach(overlay => {
       overlay.addEventListener('click', (e) => {
         const islandId = e.currentTarget.dataset.islandId;
         svgContainer._onPlayerAction({
