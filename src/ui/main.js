@@ -4,13 +4,15 @@
 
 import { createGame, endTurn, checkEndGame, buildBridge, buildPagoda, holdFestival, move3, completePublicGoal, completePrivateGoal } from '../engine/game.js';
 import { renderSetupScreen } from './setup.js';
-import { renderGameScreen, updateGameDisplay, renderEndScreen } from './board-render.js';
+import { renderGameScreen, updateGameDisplay, renderEndScreen, setActionModeInfo, getActionModeInfo } from './board-render.js';
 import { decideAction as getRandomAction } from '../bots/randomBot.js';
 import { decideAction as getHeuristicAction } from '../bots/heuristicBot.js';
 
 let gameState = null;
 let undoStack = [];
 let isProcessing = false;
+let currentActionMode = null;
+let actionModeData = {};
 
 async function main() {
   const app = document.getElementById('app');
@@ -113,10 +115,63 @@ function executeAction(gameState, action) {
   }
 }
 
-function onPlayerAction(action) {
+function onPlayerAction(actionOrType) {
   if (isProcessing || gameState.gameOver) {
     return;
   }
+
+  // Handle both string action type and full action object
+  let action = typeof actionOrType === 'string'
+    ? { type: actionOrType }
+    : actionOrType;
+
+  // Handle action mode selections (e.g., selecting an island for pagoda building)
+  if (currentActionMode && action.type === 'selectIsland') {
+    actionModeData.selectedIslandId = action.islandId;
+    completeActionMode();
+    return;
+  }
+
+  // If no current mode, set up the action mode
+  if (!currentActionMode) {
+    currentActionMode = action.type;
+    actionModeData = {};
+
+    switch (action.type) {
+      case 'pagoda':
+        setActionModeInfo('pagoda', 'Click an island to build a pagoda');
+        updateGameDisplay(gameState);
+        return;
+
+      case 'festival':
+        setActionModeInfo('festival', 'Click an island to hold a festival');
+        updateGameDisplay(gameState);
+        return;
+
+      case 'bridge':
+        setActionModeInfo('bridge', 'Select islands to build a bridge');
+        updateGameDisplay(gameState);
+        return;
+
+      case 'move3':
+      case 'privateGoal':
+      case 'publicGoal':
+      case 'crow':
+      case 'fish':
+        // For now, just cancel action mode for unimplemented actions
+        currentActionMode = null;
+        alert('This action is not yet implemented');
+        return;
+
+      default:
+        currentActionMode = null;
+        return;
+    }
+  }
+}
+
+function completeActionMode() {
+  if (!currentActionMode) return;
 
   isProcessing = true;
 
@@ -124,28 +179,38 @@ function onPlayerAction(action) {
     // Save undo snapshot
     pushUndoSnapshot();
 
-    if (action.endTurn) {
-      // Player explicitly ended turn
-      endTurn(gameState);
-      checkEndGame(gameState);
+    let action = { type: currentActionMode };
 
-      if (gameState.gameOver) {
-        showEndScreen();
-      } else {
-        updateGameDisplay(gameState);
-        // Continue AI loop if needed
-        autoPlayGame();
-      }
-    } else {
-      // Execute player action
-      executeAction(gameState, action);
-      updateGameDisplay(gameState);
+    // Build action object based on mode and data
+    switch (currentActionMode) {
+      case 'pagoda':
+        action.islandId = actionModeData.selectedIslandId;
+        break;
+
+      case 'festival':
+        action.islandId = actionModeData.selectedIslandId;
+        break;
+
+      case 'bridge':
+        action.connectionId = actionModeData.selectedConnectionId;
+        action.workerMovements = actionModeData.workerMovements || [];
+        break;
+
+      default:
+        throw new Error(`Unknown action mode: ${currentActionMode}`);
     }
+
+    // Execute action
+    executeAction(gameState, action);
+    setActionModeInfo(null);
+    updateGameDisplay(gameState);
   } catch (e) {
     alert(e.message);
-    undoStack.pop(); // Remove snapshot since action failed
+    undoStack.pop();
   } finally {
     isProcessing = false;
+    currentActionMode = null;
+    actionModeData = {};
   }
 }
 

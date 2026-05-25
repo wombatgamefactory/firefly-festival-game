@@ -4,6 +4,7 @@
  */
 
 import { getIsland, getWaterBonus } from '../engine/boards.js';
+import { getWaterRewardTile, getTileSizeForBoard } from '../engine/water-bonuses.js';
 
 export function renderGameScreen(container, gameState, onPlayerAction, onUndo) {
   const html = `
@@ -17,6 +18,13 @@ export function renderGameScreen(container, gameState, onPlayerAction, onUndo) {
           <button onclick="document.getElementById('undoBtn').click()" class="ff-button-sm">Undo</button>
           <div id="turnInfo" style="flex: 1; padding: 10px; background: var(--bg-card); border-radius: 4px;"></div>
         </div>
+
+        <!-- Action Menu -->
+        <div class="ff-action-menu" id="actionMenu"></div>
+
+        <!-- Action Mode Info -->
+        <div id="actionModeInfo" style="display: none; padding: 10px; background: var(--bg-card); border-radius: 4px; color: var(--copper); font-weight: bold;"></div>
+
         <div class="ff-board-svg" id="boardSvg"></div>
       </div>
 
@@ -31,6 +39,9 @@ export function renderGameScreen(container, gameState, onPlayerAction, onUndo) {
 
   const undoBtn = container.querySelector('#undoBtn');
   undoBtn.onclick = onUndo;
+
+  // Store onPlayerAction callback for later use
+  container._onPlayerAction = onPlayerAction;
 
   // Render initial display
   updateGameDisplay(gameState, container);
@@ -53,12 +64,88 @@ export function updateGameDisplay(gameState, container = null) {
     `;
   }
 
+  // Render action menu
+  const actionMenuEl = container.querySelector('#actionMenu');
+  if (actionMenuEl) {
+    renderActionMenu(gameState, actionMenuEl, container._onPlayerAction);
+  }
+
   // Render board
-  renderBoardSimple(gameState, container.querySelector('#boardSvg'));
+  const boardSvg = container.querySelector('#boardSvg');
+  boardSvg._onPlayerAction = container._onPlayerAction;
+  renderBoardSimple(gameState, boardSvg);
 
   // Render player panels
   renderLeftPanel(gameState, container.querySelector('#leftPanel'));
   renderRightPanel(gameState, container.querySelector('#rightPanel'));
+}
+
+export function getActionModeInfo() {
+  const modeInfo = document.getElementById('actionModeInfo');
+  return modeInfo ? modeInfo.dataset.actionMode : null;
+}
+
+export function setActionModeInfo(actionMode, message) {
+  const modeInfo = document.getElementById('actionModeInfo');
+  if (!modeInfo) return;
+
+  if (actionMode) {
+    modeInfo.dataset.actionMode = actionMode;
+    modeInfo.textContent = message || `Select target for ${actionMode}...`;
+    modeInfo.style.display = 'block';
+  } else {
+    modeInfo.dataset.actionMode = '';
+    modeInfo.style.display = 'none';
+  }
+}
+
+function renderActionMenu(gameState, container, onPlayerAction) {
+  const currentPlayer = gameState.players[gameState.currentPlayerIndex];
+
+  const actions = [
+    { id: 'bridge', label: 'Bridge', image: 'images/action_bridge.png' },
+    { id: 'pagoda', label: 'Pagoda', image: 'images/action_build_pagoda.png' },
+    { id: 'move3', label: 'Move 3', image: 'images/action_move_3.png' },
+    { id: 'festival', label: 'Festival', image: 'images/action_festival.png' },
+    { id: 'privateGoal', label: 'Private Goal', image: 'images/action_complete_goal_private.png' },
+    { id: 'publicGoal', label: 'Public Goal', image: 'images/action_complete_goal_public.png' },
+    { id: 'crow', label: 'Crow', image: 'images/action_raven.png' },
+    { id: 'fish', label: 'Lucky Fish', image: 'images/action_lucky_fish.png' },
+  ];
+
+  let html = '<div class="ff-action-buttons">';
+
+  for (const action of actions) {
+    // Determine if action is available (all available for now, can be customized later)
+    const isAvailable = true;
+    const disabledClass = !isAvailable ? 'disabled' : '';
+
+    html += `
+      <button
+        class="ff-action-button ${disabledClass}"
+        data-action="${action.id}"
+        title="${action.label}"
+        ${!isAvailable ? 'disabled' : ''}
+      >
+        <img src="${action.image}" alt="${action.label}" class="ff-action-icon" />
+        <span class="ff-action-label">${action.label}</span>
+      </button>
+    `;
+  }
+
+  html += '</div>';
+
+  container.innerHTML = html;
+
+  // Attach event listeners to action buttons
+  container.querySelectorAll('.ff-action-button:not(:disabled)').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      const actionId = e.currentTarget.dataset.action;
+      if (onPlayerAction) {
+        onPlayerAction(actionId);
+      }
+    });
+  });
 }
 
 function renderBoard(gameState, svgContainer) {
@@ -224,17 +311,10 @@ function renderBoardSimple(gameState, svgContainer) {
   const containerWidth = svgContainer.clientWidth;
   const containerHeight = svgContainer.clientHeight;
 
-  // Apply safety margin to prevent clipping on small maps
-  let safetyMargin = 1.0;  // Large maps: no reduction
-  if (board.gridWidth <= 18) {
-    safetyMargin = 0.85;  // Small maps: 15% reduction to prevent clipping
-  }
-
-  // Calculate cell size to fit all grid cells into available space, keeping cells square
-  const cellSizePixels = Math.min(
-    (containerWidth / board.gridWidth) * safetyMargin,
-    (containerHeight / board.gridHeight) * safetyMargin
-  );
+  // Calculate maximum cell size to fit grid into available space while keeping cells square
+  const maxCellSizeByWidth = containerWidth / board.gridWidth;
+  const maxCellSizeByHeight = containerHeight / board.gridHeight;
+  const cellSizePixels = Math.min(maxCellSizeByWidth, maxCellSizeByHeight);
 
   // Calculate actual board dimensions in pixels
   const boardWidthPx = board.gridWidth * cellSizePixels;
@@ -261,6 +341,8 @@ function renderBoardSimple(gameState, svgContainer) {
 
   // Render water cells: explicit loop to ensure all grid cells are created
   let waterCellCount = 0;
+  const debugCells = [];
+
   for (let y = 0; y < board.gridHeight; y++) {
     for (let x = 0; x < board.gridWidth; x++) {
       const xPx = x * cellSizePixels;
@@ -274,16 +356,27 @@ function renderBoardSimple(gameState, svgContainer) {
           width: ${cellSizePixels}px;
           height: ${cellSizePixels}px;
           background-image: url('images/water_pattern.png');
-          background-size: 100% 100%;
-          background-repeat: no-repeat;
+          background-size: ${cellSizePixels}px ${cellSizePixels}px;
+          background-repeat: repeat;
           z-index: 0;
           pointer-events: none;
         "></div>
       `;
+
       waterCellCount++;
+
+      // Track corner cells for debugging
+      if ((x === 0 && y === 0) || (x === board.gridWidth - 1 && y === board.gridHeight - 1) ||
+          (x === board.gridWidth - 2 && y === board.gridHeight - 2)) {
+        debugCells.push({ x, y, xPx, yPx });
+      }
     }
   }
-  console.log(`[renderBoardSimple] Created ${waterCellCount} water cells for ${board.gridWidth}x${board.gridHeight} grid (cellSize: ${cellSizePixels.toFixed(2)}px, board: ${boardWidthPx.toFixed(0)}x${boardHeightPx.toFixed(0)}px)`);
+
+  console.log(`[renderBoardSimple] Grid: ${board.gridWidth}×${board.gridHeight}, Expected: ${board.gridWidth * board.gridHeight} cells`);
+  console.log(`[renderBoardSimple] Created: ${waterCellCount} water cells`);
+  console.log(`[renderBoardSimple] Cell size: ${cellSizePixels.toFixed(2)}px, Board dims: ${boardWidthPx.toFixed(0)}×${boardHeightPx.toFixed(0)}px, Container: ${containerWidth}×${containerHeight}px`);
+  console.log(`[renderBoardSimple] Debug - corner cells:`, debugCells);
 
   // Render island images: each island is 3×3 grid cells (square)
   for (const islandDef of board.islands) {
@@ -310,6 +403,38 @@ function renderBoardSimple(gameState, svgContainer) {
              z-index: 1;
            " />
     `;
+  }
+
+  // Render water reward tiles: each occupies 1 grid cell with 80% scaled icon centered
+  const iconScale = 0.8;
+  const iconOffset = (1 - iconScale) / 2; // 10% margin on each side
+  for (const waterBonus of board.waterBonuses) {
+    const xPx = waterBonus.x * cellSizePixels;
+    const yPx = waterBonus.y * cellSizePixels;
+    const iconSizePx = cellSizePixels * iconScale;
+    const iconOffsetPx = cellSizePixels * iconOffset;
+
+    const tile = getWaterRewardTile(board.name, waterBonus.type);
+    if (tile && tile.image) {
+      const imagePath = `images/${tile.image}`;
+      html += `
+        <img src="${imagePath}"
+             alt="${waterBonus.type}"
+             data-reward-type="${waterBonus.type}"
+             style="
+               position: absolute;
+               left: ${xPx + iconOffsetPx}px;
+               top: ${yPx + iconOffsetPx}px;
+               width: ${iconSizePx}px;
+               height: ${iconSizePx}px;
+               object-fit: contain;
+               object-position: center;
+               pointer-events: none;
+               image-rendering: auto;
+               z-index: 0;
+             " />
+      `;
+    }
   }
 
   // Render bridges using pixel-based coordinates
@@ -349,20 +474,24 @@ function renderBoardSimple(gameState, svgContainer) {
   // Render interactive overlays
   html += `<div class="ff-board-overlay" style="z-index: 2;">`;
 
+  const currentActionMode = getActionModeInfo();
+
   for (const islandDef of board.islands) {
     const island = gameState.islands[islandDef.id];
     const xPx = island.x * cellSizePixels;
     const yPx = island.y * cellSizePixels;
     const sizePx = ISLAND_GRID_SIZE * cellSizePixels;
 
+    const islandClass = currentActionMode ? 'ff-island-overlay--selectable' : '';
+
     html += `
-      <div class="ff-island-overlay" data-island-id="${island.id}" style="
+      <div class="ff-island-overlay ${islandClass}" data-island-id="${island.id}" style="
         position: absolute;
         left: ${xPx}px;
         top: ${yPx}px;
         width: ${sizePx}px;
         height: ${sizePx}px;
-        cursor: pointer;
+        cursor: ${currentActionMode ? 'pointer' : 'default'};
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -425,6 +554,19 @@ function renderBoardSimple(gameState, svgContainer) {
   html += `</div></div>`;
 
   svgContainer.innerHTML = html;
+
+  // Attach island overlay click handlers
+  if (currentActionMode && svgContainer._onPlayerAction) {
+    svgContainer.querySelectorAll('.ff-island-overlay--selectable').forEach(overlay => {
+      overlay.addEventListener('click', (e) => {
+        const islandId = e.currentTarget.dataset.islandId;
+        svgContainer._onPlayerAction({
+          type: 'selectIsland',
+          islandId: islandId,
+        });
+      });
+    });
+  }
 }
 
 function renderLeftPanel(gameState, container) {
