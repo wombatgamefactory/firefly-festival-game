@@ -607,6 +607,38 @@ function renderBoardSimple(gameState, svgContainer) {
     html += `</div>`;
   }
 
+  // Render bridge cells with icons
+  for (const bridge of gameState.bridges) {
+    const player = gameState.players[bridge.ownerId];
+    const cells = bridge.cells || [];
+
+    // Get color tint filter for this player
+    const tintFilter = getPlayerColorTintFilter(player.color);
+
+    for (const cell of cells) {
+      const xPx = cell.x * cellSizePixels;
+      const yPx = cell.y * cellSizePixels;
+
+      html += `
+        <img src="images/bridge.png"
+             alt="Bridge cell"
+             style="
+               position: absolute;
+               left: ${xPx}px;
+               top: ${yPx}px;
+               width: ${cellSizePixels}px;
+               height: ${cellSizePixels}px;
+               object-fit: contain;
+               object-position: center;
+               pointer-events: none;
+               z-index: 2;
+               filter: ${tintFilter};
+               opacity: 0.95;
+             " />
+      `;
+    }
+  }
+
   // Render starting locations for bridge mode
   if (currentActionMode === 'bridge' && actionModeData.fromIslandId) {
     const sourceIsland = board.islands.find(i => i.id === actionModeData.fromIslandId);
@@ -724,6 +756,7 @@ function getStartingLocations(island) {
 function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
   // Check if a bridge can be built from this starting location
   // It's valid if it reaches another island via a valid board connection
+  // AND no existing bridge cells block the path
   const sourceIsland = gameState.board.islands.find(i => i.id === sourceIslandId);
   if (!sourceIsland) return false;
 
@@ -739,6 +772,16 @@ function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
   let currentX = x;
   let currentY = y;
 
+  // Build set of all occupied bridge cells
+  const occupiedCells = new Set();
+  for (const bridge of gameState.bridges) {
+    if (bridge.cells) {
+      for (const cell of bridge.cells) {
+        occupiedCells.add(`${cell.x},${cell.y}`);
+      }
+    }
+  }
+
   // Trace until we hit an island
   const visited = new Set();
   while (true) {
@@ -748,6 +791,11 @@ function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
     const key = `${currentX},${currentY}`;
     if (visited.has(key)) break;
     visited.add(key);
+
+    // Check if this cell is blocked by an existing bridge
+    if (occupiedCells.has(key)) {
+      return false; // Path is blocked
+    }
 
     // Check if we've reached another island
     for (const island of gameState.board.islands) {
@@ -813,6 +861,20 @@ function renderLeftPanel(gameState, container) {
 
   html += '</div>';
   container.innerHTML = html;
+}
+
+function getPlayerColorTintFilter(playerColor) {
+  // Map player colors to CSS filter combinations for tinting bridge cells
+  const colorFilters = {
+    red:    'hue-rotate(0deg) saturate(1.2) brightness(0.95)',
+    blue:   'hue-rotate(220deg) saturate(1.2) brightness(0.85)',
+    green:  'hue-rotate(130deg) saturate(1.2) brightness(0.90)',
+    yellow: 'hue-rotate(50deg) saturate(1.3) brightness(0.95)',
+    purple: 'hue-rotate(280deg) saturate(1.2) brightness(0.85)',
+    orange: 'hue-rotate(30deg) saturate(1.3) brightness(0.95)',
+  };
+
+  return colorFilters[playerColor] || 'saturate(1.1) brightness(0.9)';
 }
 
 function renderRightPanel(gameState, container) {

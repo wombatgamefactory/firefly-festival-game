@@ -85,7 +85,7 @@ async function autoPlayGame() {
 function executeAction(gameState, action) {
   switch (action.type) {
     case 'bridge':
-      buildBridge(gameState, action.connectionId, action.workerMovements || []);
+      buildBridge(gameState, action.connectionId, action.workerMovements || [], action.cells || []);
       break;
 
     case 'pagoda':
@@ -154,6 +154,7 @@ function onPlayerAction(actionOrType) {
       }
 
       actionModeData.selectedConnectionId = connectionId;
+      actionModeData.startingLocation = startingLocation;
       completeActionMode();
       return;
     }
@@ -228,6 +229,11 @@ function completeActionMode() {
       case 'bridge':
         action.connectionId = actionModeData.selectedConnectionId;
         action.workerMovements = actionModeData.workerMovements || [];
+
+        // Calculate bridge cells for rendering
+        const sourceIsland = gameState.board.islands.find(i => i.id === actionModeData.fromIslandId);
+        const startingLocation = actionModeData.startingLocation;
+        action.cells = calculateBridgeCells(gameState, actionModeData.fromIslandId, startingLocation);
         break;
 
       default:
@@ -369,6 +375,61 @@ function findConnectionIdFromStartingLocation(gameState, sourceIslandId, startin
     c => (c.from === sourceIslandId && c.to === destIslandId) ||
          (c.from === destIslandId && c.to === sourceIslandId)
   )?.id;
+}
+
+function calculateBridgeCells(gameState, sourceIslandId, startingLocation) {
+  // Calculate which water cells the bridge occupies
+  const sourceIsland = gameState.board.islands.find(i => i.id === sourceIslandId);
+  const { x, y, side } = startingLocation;
+
+  // Direction vectors
+  const directions = {
+    top: { dx: 0, dy: -1 },
+    bottom: { dx: 0, dy: 1 },
+    left: { dx: -1, dy: 0 },
+    right: { dx: 1, dy: 0 },
+  };
+
+  const { dx, dy } = directions[side];
+  const cells = [];
+  let currentX = x;
+  let currentY = y;
+
+  // Include the starting location cell itself
+  cells.push({ x: currentX, y: currentY });
+
+  // Trace path until we hit another island
+  const visited = new Set();
+  visited.add(`${currentX},${currentY}`);
+
+  while (true) {
+    currentX += dx;
+    currentY += dy;
+
+    const key = `${currentX},${currentY}`;
+    if (visited.has(key)) break;
+    visited.add(key);
+
+    // Check if we've reached another island
+    let hitIsland = false;
+    for (const island of gameState.board.islands) {
+      const { x: ix, y: iy } = island;
+      if (currentX >= ix && currentX < ix + 3 && currentY >= iy && currentY < iy + 3) {
+        hitIsland = true;
+        break;
+      }
+    }
+
+    if (hitIsland) break; // Stop before entering the destination island
+
+    // Add this cell to bridge path
+    cells.push({ x: currentX, y: currentY });
+
+    // Safety check
+    if (Math.abs(currentX) > 50 || Math.abs(currentY) > 50) break;
+  }
+
+  return cells;
 }
 
 function findConnectionBetween(gameState, islandIdA, islandIdB) {

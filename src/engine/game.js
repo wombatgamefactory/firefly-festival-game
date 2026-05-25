@@ -120,8 +120,9 @@ export function createGame(playerConfigs, boardConfig = null) {
  * Build a bridge on a connection
  * connectionId: the connection to build on
  * workerMovements: optional array of { from, to, workerId } for moving workers across the new bridge
+ * cells: optional array of { x, y } cells occupied by the bridge
  */
-export function buildBridge(gameState, connectionId, workerMovements = []) {
+export function buildBridge(gameState, connectionId, workerMovements = [], cells = []) {
   const player = gameState.players[gameState.currentPlayerIndex];
   const connection = getConnection(gameState, connectionId);
 
@@ -152,11 +153,27 @@ export function buildBridge(gameState, connectionId, workerMovements = []) {
     throw new Error('No bridge tokens remaining');
   }
 
+  // Validate: none of the cells are already occupied by a bridge
+  if (cells && cells.length > 0) {
+    for (const cell of cells) {
+      for (const existingBridge of gameState.bridges) {
+        if (existingBridge.cells) {
+          for (const existingCell of existingBridge.cells) {
+            if (existingCell.x === cell.x && existingCell.y === cell.y) {
+              throw new Error('Cannot build bridge through an occupied cell');
+            }
+          }
+        }
+      }
+    }
+  }
+
   // Place the bridge
   gameState.bridges.push({
     id: `${player.id}-${connectionId}`,
     connectionId,
     ownerId: player.id,
+    cells: cells,
   });
 
   player.bridgeTokensRemaining--;
