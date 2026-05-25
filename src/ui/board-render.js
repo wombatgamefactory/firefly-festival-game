@@ -437,51 +437,6 @@ function renderBoardSimple(gameState, svgContainer) {
     }
   }
 
-  // Render bridges using pixel-based coordinates
-  html += `
-    <svg style="
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      pointer-events: none;
-      z-index: 1;
-    " viewBox="0 0 ${boardWidthPx} ${boardHeightPx}" preserveAspectRatio="none">
-  `;
-
-  // Calculate bridge width based on cell size for responsive scaling
-  const bridgeWidth = Math.max(2, cellSizePixels * 0.07);
-  const shadowWidth = bridgeWidth + 2;
-
-  for (const bridge of gameState.bridges) {
-    const parts = bridge.connectionId.split('-');
-    const fromIsland = gameState.islands[parts[0]];
-    const toIsland = gameState.islands[parts[1]];
-
-    if (!fromIsland || !toIsland) continue;
-
-    const x1 = (fromIsland.x + 1.5) * cellSizePixels;
-    const y1 = (fromIsland.y + 1.5) * cellSizePixels;
-    const x2 = (toIsland.x + 1.5) * cellSizePixels;
-    const y2 = (toIsland.y + 1.5) * cellSizePixels;
-
-    const player = gameState.players[bridge.ownerId];
-
-    // Shadow line for contrast
-    html += `
-      <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"
-            stroke="rgba(0,0,0,0.5)" stroke-width="${shadowWidth}" opacity="0.4" />
-    `;
-
-    // Main colored line
-    html += `
-      <line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"
-            stroke="var(--player-${player.color})" stroke-width="${bridgeWidth}" opacity="1" />
-    `;
-  }
-
-  html += `</svg>`;
-
   // Render interactive overlays
   html += `<div class="ff-board-overlay" style="z-index: 2;">`;
 
