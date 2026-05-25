@@ -167,10 +167,9 @@ export function buildBridge(gameState, connectionId, workerMovements = [], cells
     cells: cells,
   });
 
-  player.bridgeTokensRemaining--;
-
-  // Deduct cost: 1 coin per cell
+  // Deduct bridge tokens and coins: 1 token and 1 coin per cell
   const bridgeCost = cells ? cells.length : 0;
+  player.bridgeTokensRemaining -= bridgeCost;
   player.coins -= bridgeCost;
 
   // Collect water bonuses on this connection

@@ -803,8 +803,13 @@ function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
     if (Math.abs(currentX) > 50 || Math.abs(currentY) > 50) break;
   }
 
-  // Check if player has enough coins for this bridge (1 coin per cell)
+  // Check if player has enough resources for this bridge (1 token and 1 coin per cell)
   const bridgeCost = pathCells.length;
+
+  if (currentPlayer.bridgeTokensRemaining < bridgeCost) {
+    return false; // Not enough bridge tokens
+  }
+
   if (currentPlayer.coins < bridgeCost) {
     return false; // Not enough coins
   }
