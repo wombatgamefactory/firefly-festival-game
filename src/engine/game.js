@@ -123,7 +123,7 @@ export function createGame(playerConfigs, boardConfig = null) {
  */
 export function buildBridge(gameState, connectionId, workerMovements = []) {
   const player = gameState.players[gameState.currentPlayerIndex];
-  const connection = getConnection(gameState.board, connectionId);
+  const connection = getConnection(gameState, connectionId);
 
   if (!connection) {
     throw new Error('Invalid connection ID');
@@ -786,7 +786,7 @@ function collectWaterBonus(gameState, player, bonus) {
 
 function getConnection(gameState, connectionId) {
   // Helper to get a connection object (not exported from boards.js)
-  if (!gameState.board.connections) return null;
+  if (!gameState || !gameState.board || !gameState.board.connections) return null;
   return gameState.board.connections.find(c => c.id === connectionId);
 }
 

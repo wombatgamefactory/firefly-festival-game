@@ -127,6 +127,33 @@ function onPlayerAction(actionOrType) {
 
   // Handle action mode selections (e.g., selecting an island for pagoda building)
   if (currentActionMode && action.type === 'selectIsland') {
+    // Bridge mode needs special two-step handling
+    if (currentActionMode === 'bridge') {
+      if (!actionModeData.fromIslandId) {
+        // First click: select source island
+        actionModeData.fromIslandId = action.islandId;
+        storeActionModeData();
+        setActionModeInfo('bridge', `Selected ${action.islandId}. Click a connected island to build a bridge.`);
+        updateGameDisplay(gameState);
+        return;
+      } else {
+        // Second click: select destination island
+        if (action.islandId === actionModeData.fromIslandId) {
+          alert('Click a different island');
+          return;
+        }
+        const connectionId = findConnectionBetween(gameState, actionModeData.fromIslandId, action.islandId);
+        if (!connectionId) {
+          alert('No valid connection between these islands');
+          return;
+        }
+        actionModeData.selectedConnectionId = connectionId;
+        completeActionMode();
+        return;
+      }
+    }
+
+    // Other modes: single island selection
     actionModeData.selectedIslandId = action.islandId;
     completeActionMode();
     return;
@@ -149,7 +176,9 @@ function onPlayerAction(actionOrType) {
         return;
 
       case 'bridge':
-        setActionModeInfo('bridge', 'Select islands to build a bridge');
+        actionModeData = {};
+        setActionModeInfo('bridge', 'Click an island to place a bridge from');
+        storeActionModeData();
         updateGameDisplay(gameState);
         return;
 
@@ -202,12 +231,13 @@ function completeActionMode() {
 
     // Execute action
     executeAction(gameState, action);
-    setActionModeInfo(null);
     updateGameDisplay(gameState);
   } catch (e) {
     alert(e.message);
     undoStack.pop();
+    updateGameDisplay(gameState);
   } finally {
+    setActionModeInfo(null);
     isProcessing = false;
     currentActionMode = null;
     actionModeData = {};
@@ -238,6 +268,20 @@ function onGameRestart() {
   undoStack = [];
   const app = document.getElementById('app');
   renderSetupScreen(app, onGameStart);
+}
+
+function storeActionModeData() {
+  const modeInfo = document.getElementById('actionModeInfo');
+  if (modeInfo) {
+    modeInfo.dataset.actionModeData = JSON.stringify(actionModeData);
+  }
+}
+
+function findConnectionBetween(gameState, islandIdA, islandIdB) {
+  return gameState.board.connections.find(
+    c => (c.from === islandIdA && c.to === islandIdB) ||
+         (c.from === islandIdB && c.to === islandIdA)
+  )?.id;
 }
 
 // Start the game
