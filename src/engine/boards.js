@@ -87,6 +87,7 @@ export const BOARD_18 = {
   connections: [
     // Define valid bridge connections between islands
     { id: 'S1-A', from: 'S1', to: 'A' },
+    { id: 'S1-B', from: 'S1', to: 'B' },
     { id: 'S1-D', from: 'S1', to: 'D' },
     { id: 'S1-G', from: 'S1', to: 'G' },
     { id: 'A-B', from: 'A', to: 'B' },
