@@ -279,6 +279,16 @@ select:focus {
   box-shadow: 0 0 12px rgba(196, 114, 58, 0.6);
 }
 
+.ff-island-overlay--has-worker {
+  background: rgba(30, 132, 73, 0.25) !important;
+}
+
+.ff-island-overlay--has-worker:hover {
+  background: rgba(30, 132, 73, 0.4) !important;
+  border: 2px solid var(--player-green) !important;
+  box-shadow: 0 0 12px rgba(30, 132, 73, 0.7);
+}
+
 .ff-bridge-line {
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.4));
 }

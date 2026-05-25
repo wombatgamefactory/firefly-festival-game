@@ -446,11 +446,25 @@ function renderBoardSimple(gameState, svgContainer) {
 
   // Determine which islands are selectable (especially for bridge mode with source selected)
   let selectableIslands = new Set();
+  let islandsWithWorkers = new Set();
   let sourceIsland = null;
+
+  const currentPlayer = gameState.players[gameState.currentPlayerIndex];
+
   if (currentActionMode === 'bridge' && actionModeData.fromIslandId) {
+    // Bridge mode: source island selected - show adjacent islands
     sourceIsland = actionModeData.fromIslandId;
     const adjacentIslands = getAdjacentIslands(gameState, sourceIsland);
     selectableIslands = new Set(adjacentIslands);
+  } else if (currentActionMode === 'bridge') {
+    // Bridge mode: waiting for source island - only show islands with current player's workers
+    for (const islandDef of board.islands) {
+      const workerCount = gameState.islands[islandDef.id].workers[currentPlayer.id] || 0;
+      if (workerCount > 0) {
+        selectableIslands.add(islandDef.id);
+        islandsWithWorkers.add(islandDef.id);
+      }
+    }
   } else if (currentActionMode) {
     // For other modes, all islands are selectable
     for (const islandDef of board.islands) {
@@ -472,7 +486,11 @@ function renderBoardSimple(gameState, svgContainer) {
 
     let islandClass = '';
     if (selectableIslands.has(island.id)) {
-      islandClass = 'ff-island-overlay--selectable';
+      if (islandsWithWorkers.has(island.id)) {
+        islandClass = 'ff-island-overlay--has-worker';
+      } else {
+        islandClass = 'ff-island-overlay--selectable';
+      }
     }
     if (sourceIsland === island.id) {
       islandClass += ' ff-island-overlay--source';
