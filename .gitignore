@@ -147,3 +147,8 @@ test-results/
 server.log
 *.tmp.*
 ~$*
+
+# Internal working docs - keep the public repo clean.
+# README.md is the repo landing page, so it stays.
+*.md
+!/README.md
