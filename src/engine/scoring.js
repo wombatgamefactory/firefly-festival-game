@@ -85,6 +85,14 @@ export function getChainBonus(gameState, chainLength) {
 
 /**
  * Calculate final scores including longest chain bonuses
+ *
+ * B9: as well as adjusting the scores, this records the breakdown on
+ * `player.endGame` so the end screen can show WHY a player finished where they
+ * did rather than just a total:
+ *   { chainLength, chainBonus, longestChainBonus, crowPenalty }
+ * All four are plain numbers (never undefined), so the object survives the undo
+ * system's JSON round-trip. `crowPenalty` is seeded at 0 and filled in by
+ * calculateFinalScores(), which is the function that knows about the Crow.
  */
 export function applyEndGameBonuses(gameState) {
   // Calculate longest chains for all players
@@ -93,18 +101,20 @@ export function applyEndGameBonuses(gameState) {
     length: getLongestChain(gameState, player.id),
   }));
 
-  // Apply bonus for each player's longest chain
-  for (const { player, length } of chains) {
-    player.score += getChainBonus(gameState, length);
-  }
-
-  // Find overall longest chain(s) and award +15 bonus (ties each score it)
+  // Find overall longest chain(s); ties each score the +15
   const maxLength = Math.max(...chains.map(c => c.length), 0);
-  if (maxLength > 0) {
-    for (const { player, length } of chains) {
-      if (length === maxLength) {
-        player.score += LONGEST_CHAIN_BONUS;
-      }
-    }
+
+  for (const { player, length } of chains) {
+    const chainBonus = getChainBonus(gameState, length);
+    const longestChainBonus = maxLength > 0 && length === maxLength ? LONGEST_CHAIN_BONUS : 0;
+
+    player.score += chainBonus + longestChainBonus;
+
+    player.endGame = {
+      chainLength: length,
+      chainBonus,
+      longestChainBonus,
+      crowPenalty: 0,   // filled in by calculateFinalScores()
+    };
   }
 }

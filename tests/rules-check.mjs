@@ -218,6 +218,9 @@ check('D1a', 'holdFestival on an island with a bridge attached does not throw', 
   setTile(gs, festival, { size: 'small', vp: 2 });
   setWorkers(gs, festival, { 0: 1 });
   addBridge(gs, conn.id, 0);
+  // B1/B2 (§5.4): a festival needs the tile's minimum pagoda height — 1 on a
+  // small island — and at least as many bridges as the pagoda is tall.
+  gs.islands[festival].pagoda.floors = [{ playerId: 0 }];
   resetTurn(gs, 0);
 
   holdFestival(gs, festival); // must not throw
@@ -258,15 +261,19 @@ check('D2', 'festival scores only bridges touching the festival island', () => {
   for (const away of pickConnectionsAwayFrom(gs, festival, 2)) {
     addBridge(gs, away.id, 0); // elsewhere on the map — must not score
   }
+  // B1/B2 (§5.4): small island needs 1 floor, and 1 bridge touches it.
+  gs.islands[festival].pagoda.floors = [{ playerId: 0 }];
   resetTurn(gs, 0);
 
   const before = scores(gs);
   holdFestival(gs, festival);
   const gained = delta(before, scores(gs));
 
-  // 1 worker + 1 touching bridge = 2 pieces. The firefly bonus is 0 because
-  // every other island has been cleared of workers.
-  const expected = 2 * vp;
+  // 1 worker + 1 touching bridge + 1 floor = 3 pieces, plus the firefly bonus.
+  // B3 (§6.3): the firefly counts workers on the festival island ITSELF as well
+  // as on directly connected islands — 1 worker here, and every other island has
+  // been cleared, so 1 x 2 VP.
+  const expected = 3 * vp + 2;
   assert.strictEqual(
     gained[0],
     expected,
@@ -288,14 +295,26 @@ check('D3', 'a player with pagoda floors but no worker still scores at a festiva
   setTile(gs, festival, { size: 'small', vp });
   setWorkers(gs, festival, { 0: 2 }); // only P0 has workers here
   gs.islands[festival].pagoda.floors = [{ playerId: 1 }, { playerId: 1 }]; // P1 owns 2 floors
+
+  // B2 (§5.4): the pagoda is 2 floors tall, so 2 distinct bridges must touch the
+  // island. They go to P0 — giving them to P1 would push P1 to 4 pieces against
+  // P0's 2 and cost P0 the majority, so the festival could not be called at all.
+  const touching = gs.board.connections.filter(c => c.from === festival || c.to === festival);
+  assert.ok(touching.length >= 2, `harness bug: fewer than 2 connections touch ${festival}`);
+  addBridge(gs, touching[0].id, 0);
+  addBridge(gs, touching[1].id, 0);
   resetTurn(gs, 0);
 
   const before = scores(gs);
   holdFestival(gs, festival);
   const gained = delta(before, scores(gs));
 
+  // P1: 2 floors, no worker — still scores, which is the point of this check.
   assert.strictEqual(gained[1], 2 * vp, `P1 (2 pagoda floors, no worker) gained ${gained[1]} VP, expected ${2 * vp}`);
-  assert.strictEqual(gained[0], 2 * vp, `P0 (2 workers) gained ${gained[0]} VP, expected ${2 * vp}`);
+  // P0: 2 workers + 2 touching bridges = 4 pieces, plus the B3 firefly bonus of
+  // 2 VP for each of its 2 workers standing on the festival island itself.
+  const expectedP0 = 4 * vp + 4;
+  assert.strictEqual(gained[0], expectedP0, `P0 (2 workers, 2 bridges) gained ${gained[0]} VP, expected ${expectedP0}`);
 });
 
 // ---------------------------------------------------------------------------
@@ -342,9 +361,14 @@ check('D6', 'on a tied island both tied players may hold the festival', () => {
   for (const caller of [0, 1]) {
     const gs = newGame(2);
     clearWorkers(gs);
-    const { festival } = pickFestivalConnection(gs);
+    const { conn, festival } = pickFestivalConnection(gs);
     setTile(gs, festival, { size: 'small', vp: 2 });
-    setWorkers(gs, festival, { 0: 2, 1: 2 }); // dead tie, 2 pieces each
+    setWorkers(gs, festival, { 0: 2, 1: 2 });
+    // B1/B2 (§5.4): 1 floor meets a small island's minimum height, and 1 bridge
+    // covers it. One of each, split between the players, so the tie survives:
+    // P0 = 2 workers + 1 floor = 3 pieces, P1 = 2 workers + 1 bridge = 3.
+    gs.islands[festival].pagoda.floors = [{ playerId: 0 }];
+    addBridge(gs, conn.id, 1);
     resetTurn(gs, caller);
     try {
       holdFestival(gs, festival);
@@ -394,32 +418,40 @@ check('D7', 'worker cap is enforced — moving onto a full island is rejected', 
 });
 
 // ---------------------------------------------------------------------------
-// D12 — End of game must complete the round: "Complete the current round so all
-// players have taken equal turns." checkEndGame() currently sets gameOver
-// immediately, so in a 2-player game a trigger on P0's turn robs P1 of a turn.
-// The check is behavioural, so it does not care what the new flag is named.
+// R5 — the game ends at the END OF THE TURN on which a trigger fired.
+//
+// This REVERSES the old D12 check that used to live here ("complete the round so
+// all players get equal turns"). Dean, 25 July 2026: a trigger does not buy the
+// other players a final turn to react with. A trigger still does not end the
+// game mid-turn — checkEndGame() only raises endGameTriggered, and endTurn()
+// closes the game out — but the very next endTurn() is the last one.
+//
+// The check is behavioural, so it does not care what the flag is named.
 // ---------------------------------------------------------------------------
 
-check('D12', 'game end completes the round so all players get equal turns', () => {
+check('R5', 'the game ends at the end of the turn the trigger fired on', () => {
   const gs = newGame(2);
   resetTurn(gs, 0); // P0 (the start player) triggers the end
   gs.sorinSupply = 0; // end-game condition 1
   checkEndGame(gs);
 
+  assert.ok(gs.endGameTriggered, 'the end-game trigger did not fire when the Sorin supply emptied');
   assert.strictEqual(
     gs.gameOver,
     false,
-    "gameOver was set the instant the condition fired, on the start player's turn — " +
-      'P1 never gets a final turn. Expected the end to be flagged and gameOver deferred.'
+    'gameOver was set mid-turn, the instant the condition fired — the triggering player ' +
+      'must still be allowed to finish the turn they are in.'
   );
 
-  endTurn(gs); // -> P1's final turn
-  assert.strictEqual(gs.currentPlayerIndex, 1, 'endTurn did not pass play to P1');
-  assert.strictEqual(gs.gameOver, false, 'gameOver was set before P1 had taken their final turn');
-
-  endTurn(gs); // -> round complete, play returns to the start player
-  assert.strictEqual(gs.gameOver, true, 'the round completed but gameOver was never set — the game would not end');
+  endTurn(gs); // the triggering turn ends -> so does the game
+  assert.strictEqual(
+    gs.gameOver,
+    true,
+    'the triggering turn ended but the game carried on — R5 ends it immediately, ' +
+      'it does not play the round out.'
+  );
   assert.ok(gs.gameOverReason, 'gameOver is set but gameOverReason is null');
+  assert.ok(gs.finalScoresApplied, 'the game ended without final scoring being applied');
 });
 
 // ---------------------------------------------------------------------------

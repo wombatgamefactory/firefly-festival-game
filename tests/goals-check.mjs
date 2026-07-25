@@ -111,8 +111,10 @@ test(24, '3 own floors on one island', st => {
   st.islands[i].pagoda.floors = [{playerId:0},{playerId:0},{playerId:0}];
 });
 
-// #28 Fishy: all 3 lucky fish slots
-test(28, 'all 3 lucky fish slots held', st => { st.luckyFishTrack = [0,0,0]; });
+// #28 Fishy: all 3 of your own fish in the Palace.
+// R1 (25 July 2026): the Lucky Fish track is PER PLAYER, so this is the player's
+// own `fishPlaced` counter, not a shared 3-slot board track.
+test(28, 'all 3 of your own fish in the Palace', st => { st.players[0].fishPlaced = 3; });
 
 // #34 Can I Come?: every player present on a NON-starter island
 test(34, 'all players on a non-starter island', st => {

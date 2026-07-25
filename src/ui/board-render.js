@@ -6,35 +6,40 @@
 import { getIsland, getWaterBonus } from '../engine/boards.js';
 import { getWaterRewardTile, getTileSizeForBoard } from '../engine/water-bonuses.js';
 import { describeProgress } from '../engine/goal-conditions.js';
-import { CROW, LUCKY_FISH_COSTS, REWARD_TILES } from '../engine/rules.js';
+import { CROW, LUCKY_FISH_COSTS, ISLAND_SIZES } from '../engine/rules.js';
 
 export function renderGameScreen(container, gameState, onPlayerAction, onUndo) {
   const html = `
     <div class="ff-game">
-      <!-- Left Panel: Player Info -->
-      <div class="ff-left-panel" id="leftPanel"></div>
+      <!-- Left column: player details -->
+      <div class="ff-column ff-column--players ff-left-panel" id="leftPanel"></div>
 
-      <!-- Center: Board -->
-      <div class="ff-board-area">
-        <div style="display: flex; gap: 10px; margin-bottom: 10px;">
-          <button onclick="document.getElementById('undoBtn').click()" class="ff-button-sm">Undo</button>
-          <div id="turnInfo" style="flex: 1; padding: 10px; background: var(--bg-card); border-radius: 4px;"></div>
-        </div>
+      <!-- Action column: the one place the player acts from -->
+      <div class="ff-column ff-column--actions ff-action-column">
+        <h3 class="ff-column-title">Choose an action</h3>
+
+        <div class="ff-turn-banner" id="turnInfo"></div>
 
         <!-- Action Menu -->
         <div class="ff-action-menu" id="actionMenu"></div>
 
         <!-- Action Mode Info -->
-        <div id="actionModeInfo" style="display: none; padding: 10px; background: var(--bg-card); border-radius: 4px; color: var(--copper); font-weight: bold;"></div>
+        <div id="actionModeInfo" class="ff-action-mode-info" style="display: none;"></div>
 
         <!-- Controls for multi-step action modes (Move 3, Recruit) -->
         <div id="actionPanel"></div>
 
+        <!-- Undo / End Turn, pinned to the foot of the column -->
+        <div class="ff-turn-controls" id="turnControls"></div>
+      </div>
+
+      <!-- Centre: the map, running the full height of the page -->
+      <div class="ff-board-area">
         <div class="ff-board-svg" id="boardSvg"></div>
       </div>
 
-      <!-- Right Panel: Goals & Info -->
-      <div class="ff-right-panel" id="rightPanel"></div>
+      <!-- Right column: goals & game state -->
+      <div class="ff-column ff-column--goals ff-right-panel" id="rightPanel"></div>
     </div>
 
     <button id="undoBtn" style="display: none;" onclick=""></button>
@@ -61,11 +66,11 @@ export function updateGameDisplay(gameState, container = null) {
   const turnInfo = container.querySelector('#turnInfo');
   if (turnInfo) {
     const currentPlayer = gameState.players[gameState.currentPlayerIndex];
+    turnInfo.className = `ff-turn-banner ${currentPlayer.isHuman ? 'ff-turn-banner--you' : 'ff-turn-banner--ai'}`;
     turnInfo.innerHTML = `
-      <strong style="color: var(--cream);">
-        ${currentPlayer.name}'s Turn
-        ${!currentPlayer.isHuman ? '(AI)' : '(You)'}
-      </strong>
+      <span class="ff-turn-banner-dot" style="background: var(--player-${currentPlayer.color});"></span>
+      <span class="ff-turn-banner-name">${currentPlayer.name}</span>
+      <span class="ff-turn-banner-who">${currentPlayer.isHuman ? 'your turn' : 'AI turn'}</span>
     `;
   }
 
@@ -73,6 +78,12 @@ export function updateGameDisplay(gameState, container = null) {
   const actionMenuEl = container.querySelector('#actionMenu');
   if (actionMenuEl) {
     renderActionMenu(gameState, actionMenuEl, container._onPlayerAction);
+  }
+
+  // Undo / End Turn live at the foot of the action column
+  const turnControlsEl = container.querySelector('#turnControls');
+  if (turnControlsEl) {
+    renderTurnControls(gameState, turnControlsEl, container._onPlayerAction);
   }
 
   // Render the controls for whichever multi-step action mode is active
@@ -116,23 +127,23 @@ export function setActionModeInfo(actionMode, message) {
  * single main action.
  *
  * This is the one and only hole in the "main action already taken" rule, and it
- * is driven entirely by flags the ENGINE set — see the pending-action comment
+ * is driven entirely by a flag the ENGINE set — see the pending-action comment
  * block at the top of game.js. A player cannot open the hole themselves: the
- * flag only exists because they paid for a Lucky Fish or completed a goal whose
- * reward tile grants the extra action. main.js consumes the flag the moment the
- * extra action lands, and endTurn() clears any it did not use, so the exception
- * can never be spent twice or leak into another turn.
+ * flag only exists because they paid for a Lucky Fish. main.js consumes it the
+ * moment the extra action lands, and endTurn() clears it if unused, so the
+ * exception can never be spent twice or leak into another turn.
+ *
+ * R4: public goal reward tiles are not a rule, so `pendingFreePagoda` and
+ * `pendingMove3` no longer exist. Lucky Fish is now the ONLY entitlement, and
+ * since B8 it may buy any of the four main actions including Move 3.
  *
  * Returns the flag NAME (so the caller can clear the right one) or null.
  */
 export function pendingEntitlementFor(turnState, actionType) {
   const ts = turnState || {};
-  // Paid for in coins + a fish, so it takes precedence over the free grants
   if (ts.pendingLuckyFishAction && ts.pendingLuckyFishAction === actionType) {
     return 'pendingLuckyFishAction';
   }
-  if (actionType === 'pagoda' && ts.pendingFreePagoda) return 'pendingFreePagoda';
-  if (actionType === 'move3' && ts.pendingMove3) return 'pendingMove3';
   return null;
 }
 
@@ -140,19 +151,119 @@ export function pendingEntitlementFor(turnState, actionType) {
 export function describeEntitlement(flag) {
   switch (flag) {
     case 'pendingLuckyFishAction': return 'LUCKY FISH EXTRA ACTION';
-    case 'pendingFreePagoda':      return 'FREE PAGODA FLOOR';
-    case 'pendingMove3':           return 'BONUS MOVE 3';
     default:                       return null;
   }
 }
 
-/** Index and coin cost of the leftmost free Lucky Fish slot, or null if full. */
-function nextLuckyFishSlot(gameState) {
-  const track = gameState.luckyFishTrack || [];
-  for (let i = 0; i < track.length; i++) {
-    if (track[i] === null) return { index: i, cost: LUCKY_FISH_COSTS[i] };
+/**
+ * The next Lucky Fish this PLAYER would place (R1). The track is per-player:
+ * their 1st fish costs 3, their 2nd 5, their 3rd 7, indexed by their own
+ * `player.fishPlaced`. Returns null once all 3 of their fish are in the Palace.
+ * Fish come back (and `fishPlaced` resets to 0) when a festival is held on an
+ * island where they have a worker.
+ */
+export function nextLuckyFishForPlayer(player) {
+  const placed = player.fishPlaced || 0;
+  if (placed >= LUCKY_FISH_COSTS.length) return null;
+  return { index: placed, cost: LUCKY_FISH_COSTS[placed] };
+}
+
+/**
+ * Distinct bridges touching an island, counting every owner (§5.4 req. 2).
+ * Bridges, not segments — a 4-segment bridge counts once.
+ */
+export function countBridgesOnIsland(gameState, islandId) {
+  let count = 0;
+  for (const bridge of gameState.bridges) {
+    const conn = gameState.board.connections.find(c => c.id === bridge.connectionId);
+    if (!conn) continue;
+    if (conn.from === islandId || conn.to === islandId) count += 1;
   }
+  return count;
+}
+
+/**
+ * Why `playerId` may NOT hold a festival on `islandId`, as a sentence the
+ * player can act on — or null if every requirement in §5.4 is met.
+ *
+ * B1/B2: the two requirements the engine used to skip entirely. The strings
+ * deliberately name the real blocker and the real numbers ("pagoda is 2 floors,
+ * this Medium island needs 3") rather than surfacing a raw engine throw.
+ * Requirements are checked in rulebook order so the message names the FIRST
+ * thing the player has to fix.
+ */
+export function getFestivalBlockReason(gameState, islandId, playerId) {
+  const island = gameState.islands[islandId];
+  if (!island) return `${islandId} is not an island on this board.`;
+
+  if (island.isStarter) {
+    return `${islandId} is a start island — it has no pagoda spot, so it can never host a festival.`;
+  }
+  if (island.pagoda && island.pagoda.sorinCapped) {
+    return `${islandId} has already hosted a festival — its pagoda is sealed with a Sōrin.`;
+  }
+
+  const size = island.tile ? island.tile.size : null;
+  const sizeLabel = size ? size.charAt(0).toUpperCase() + size.slice(1) : 'This';
+  const height = island.pagoda ? island.pagoda.floors.length : 0;
+
+  // Req. 1 — minimum pagoda height, printed on the tile (R9)
+  const minHeight = size && ISLAND_SIZES[size] ? ISLAND_SIZES[size].minFestivalHeight : 1;
+  if (height < minHeight) {
+    return `The pagoda on ${islandId} is ${height} floor${height === 1 ? '' : 's'}, `
+      + `and this ${sizeLabel} island needs ${minHeight}.`;
+  }
+
+  // Req. 2 — distinct bridges touching the island must be >= the pagoda's height
+  const bridgeCount = countBridgesOnIsland(gameState, islandId);
+  if (bridgeCount < height) {
+    return `The pagoda on ${islandId} is ${height} floor${height === 1 ? '' : 's'} but only `
+      + `${bridgeCount} bridge${bridgeCount === 1 ? '' : 's'} `
+      + `${bridgeCount === 1 ? 'reaches' : 'reach'} this island — you need at least ${height}.`;
+  }
+
+  // Req. 3 — one of your own workers must be standing there
+  if ((island.workers[playerId] || 0) === 0) {
+    return `You have no worker on ${islandId}, and the caller must be present.`;
+  }
+
+  // Req. 4 — majority of PIECES (workers + pagoda floors + bridges), ties allowed
+  const pieces = countFestivalPieces(gameState, islandId);
+  const mine = pieces[playerId] || 0;
+  let best = 0;
+  let bestName = null;
+  for (const pid in pieces) {
+    if (pieces[pid] > best) {
+      best = pieces[pid];
+      bestName = gameState.players[pid] ? gameState.players[pid].name : `Player ${pid}`;
+    }
+  }
+  if (mine < best) {
+    return `You have ${mine} pieces on ${islandId} and ${bestName} has ${best} — `
+      + 'you need the majority (a tie is enough).';
+  }
+
   return null;
+}
+
+/**
+ * Pieces per player on an island for the majority test: workers + pagoda floors
+ * + distinct bridges touching it. Returns { playerId: count }.
+ */
+function countFestivalPieces(gameState, islandId) {
+  const island = gameState.islands[islandId];
+  const counts = {};
+  const add = (pid, n) => { counts[pid] = (counts[pid] || 0) + n; };
+
+  for (const pid in island.workers) add(pid, island.workers[pid] || 0);
+  for (const floor of (island.pagoda ? island.pagoda.floors : [])) add(floor.playerId, 1);
+  for (const bridge of gameState.bridges) {
+    const conn = gameState.board.connections.find(c => c.id === bridge.connectionId);
+    if (!conn) continue;
+    if (conn.from === islandId || conn.to === islandId) add(bridge.ownerId, 1);
+  }
+
+  return counts;
 }
 
 /**
@@ -174,8 +285,8 @@ function getActionUnavailableReason(gameState, actionId) {
     return `Waiting for ${currentPlayer.name} (AI) to finish their turn`;
   }
 
-  // An extra main action granted by Lucky Fish or a reward tile is allowed even
-  // once the turn's own main action has been spent.
+  // An extra main action granted by a Lucky Fish is allowed even once the
+  // turn's own main action has been spent.
   const entitlement = pendingEntitlementFor(turnState, actionId);
 
   if (MAIN_ACTIONS.includes(actionId) && mainActionDone && !entitlement) {
@@ -199,6 +310,25 @@ function getActionUnavailableReason(gameState, actionId) {
       }
       break;
 
+    case 'festival': {
+      // B1/B2 — the festival requirements are per-island, so the button is only
+      // dead when NO island qualifies. When exactly one island is close, name
+      // its blocker; otherwise summarise, and let the island click give detail.
+      const candidates = gameState.board.islands
+        .map(def => def.id)
+        .filter(id => !gameState.islands[id].isStarter
+          && !(gameState.islands[id].pagoda && gameState.islands[id].pagoda.sorinCapped));
+      const reasons = candidates
+        .map(id => getFestivalBlockReason(gameState, id, currentPlayer.id))
+        .filter(reason => reason !== null);
+      if (reasons.length === candidates.length) {
+        return candidates.length === 0
+          ? 'No island can host a festival — every pagoda is sealed'
+          : (reasons.length === 1 ? reasons[0] : 'No island meets all four festival requirements yet');
+      }
+      break;
+    }
+
     case 'privateGoal':
       if (!currentPlayer.privateGoals || currentPlayer.privateGoals.length === 0) {
         return 'No private goal cards in hand';
@@ -211,16 +341,26 @@ function getActionUnavailableReason(gameState, actionId) {
       }
       break;
 
+    // R2 — you need 4+ VP to take the Crow, and the 4 VP is charged on EVERY
+    // take. Below the entry requirement the action is simply not available.
+    case 'crow':
+      if (currentPlayer.score < CROW.entryRequirement) {
+        return `You need ${CROW.entryRequirement} VP to take the Crow `
+          + `(you have ${currentPlayer.score}) — the ${CROW.takeCost} VP is charged every time`;
+      }
+      break;
+
     case 'fish': {
       if (!(currentPlayer.fish > 0)) {
         return 'No lucky fish tokens';
       }
-      const slot = nextLuckyFishSlot(gameState);
-      if (!slot) {
-        return 'Lucky Fish track is full';
+      // R1 — your own 3/5/7 track, priced from YOUR fishPlaced count
+      const next = nextLuckyFishForPlayer(currentPlayer);
+      if (!next) {
+        return 'All 3 of your fish are already in the Palace';
       }
-      if (currentPlayer.coins < slot.cost) {
-        return `The next Lucky Fish slot costs ${slot.cost} coins (you have ${currentPlayer.coins})`;
+      if (currentPlayer.coins < next.cost) {
+        return `Your next fish costs ${next.cost} coins (you have ${currentPlayer.coins})`;
       }
       break;
     }
@@ -233,75 +373,92 @@ function getActionUnavailableReason(gameState, actionId) {
 }
 
 function renderActionMenu(gameState, container, onPlayerAction) {
-  const actions = [
-    { id: 'bridge', label: 'Bridge', image: 'images/action_bridge.png' },
-    { id: 'pagoda', label: 'Pagoda', image: 'images/action_build_pagoda.png' },
-    { id: 'move3', label: 'Move 3', image: 'images/action_move_3.png' },
-    { id: 'festival', label: 'Festival', image: 'images/action_festival.png' },
-    { id: 'privateGoal', label: 'Private Goal', image: 'images/action_complete_goal_private.png' },
-    { id: 'publicGoal', label: 'Public Goal', image: 'images/action_complete_goal_public.png' },
-    { id: 'crow', label: 'Crow', image: 'images/action_raven.png' },
-    { id: 'fish', label: 'Lucky Fish', image: 'images/action_lucky_fish.png' },
+  // Grouped so the column reads top-to-bottom as the turn actually plays out:
+  // one main action, then one side action, then End Turn.
+  const groups = [
+    {
+      key: 'main',
+      title: 'Main action',
+      note: 'one per turn',
+      doneFlag: 'mainActionDone',
+      actions: [
+        { id: 'bridge', label: 'Bridge', image: 'images/action_bridge.png' },
+        { id: 'pagoda', label: 'Pagoda', image: 'images/action_build_pagoda.png' },
+        { id: 'move3', label: 'Move 3', image: 'images/action_move_3.png' },
+        { id: 'festival', label: 'Festival', image: 'images/action_festival.png' },
+      ],
+    },
+    {
+      key: 'side',
+      title: 'Side action',
+      note: 'one per turn',
+      doneFlag: 'sideActionDone',
+      actions: [
+        { id: 'privateGoal', label: 'Private Goal', image: 'images/action_complete_goal_private.png' },
+        { id: 'publicGoal', label: 'Public Goal', image: 'images/action_complete_goal_public.png' },
+        { id: 'crow', label: 'Crow', image: 'images/action_raven.png' },
+        { id: 'fish', label: 'Lucky Fish', image: 'images/action_lucky_fish.png' },
+      ],
+    },
   ];
 
-  let html = '<div class="ff-action-buttons">';
+  const activeMode = getActionModeInfo();
+  const turnStateNow = gameState.turnState || {};
 
-  for (const action of actions) {
-    const unavailableReason = getActionUnavailableReason(gameState, action.id);
-    const isAvailable = !unavailableReason;
-    const disabledClass = !isAvailable ? 'disabled' : '';
-    // A pending entitlement (Lucky Fish extra action, free pagoda floor, bonus
-    // Move 3) is worth shouting about — it is the only way an action can be
-    // taken after the main action has gone.
-    const entitlement = isAvailable
-      ? describeEntitlement(pendingEntitlementFor(gameState.turnState, action.id))
-      : null;
-    const title = isAvailable
-      ? (entitlement ? `${action.label} — ${entitlement} available (free)` : action.label)
-      : `${action.label} — ${unavailableReason}`;
+  let html = '';
+
+  for (const group of groups) {
+    const used = !!turnStateNow[group.doneFlag];
 
     html += `
-      <button
-        class="ff-action-button ${disabledClass} ${entitlement ? 'ff-action-button--bonus' : ''}"
-        data-action="${action.id}"
-        title="${title}"
-        ${!isAvailable ? 'disabled' : ''}
-      >
-        <img src="${action.image}" alt="${action.label}" class="ff-action-icon" />
-        <span class="ff-action-label">${action.label}</span>
-        ${entitlement ? '<span class="ff-action-bonus-flag">FREE</span>' : ''}
-      </button>
+      <div class="ff-action-group ff-action-group--${group.key}">
+        <div class="ff-action-group-head">
+          <span class="ff-action-group-title">${group.title}</span>
+          <span class="ff-action-group-state ${used ? 'ff-action-group-state--used' : ''}">
+            ${used ? 'Used' : group.note}
+          </span>
+        </div>
+        <div class="ff-action-buttons">
     `;
+
+    for (const action of group.actions) {
+      const unavailableReason = getActionUnavailableReason(gameState, action.id);
+      const isAvailable = !unavailableReason;
+      const disabledClass = !isAvailable ? 'disabled' : '';
+      // A pending entitlement (Lucky Fish extra action, free pagoda floor, bonus
+      // Move 3) is worth shouting about — it is the only way an action can be
+      // taken after the main action has gone.
+      const entitlement = isAvailable
+        ? describeEntitlement(pendingEntitlementFor(gameState.turnState, action.id))
+        : null;
+      const title = isAvailable
+        ? (entitlement ? `${action.label} — ${entitlement} available (free)` : action.label)
+        : `${action.label} — ${unavailableReason}`;
+      const isActive = activeMode === action.id;
+
+      html += `
+        <button
+          class="ff-action-button ${disabledClass} ${entitlement ? 'ff-action-button--bonus' : ''} ${isActive ? 'ff-action-button--active' : ''}"
+          data-action="${action.id}"
+          title="${title}"
+          ${!isAvailable ? 'disabled' : ''}
+        >
+          <img src="${action.image}" alt="${action.label}" class="ff-action-icon" />
+          <span class="ff-action-label">${action.label}</span>
+          ${entitlement ? '<span class="ff-action-bonus-flag">FREE</span>' : ''}
+        </button>
+      `;
+    }
+
+    html += '</div>';
+
+    // The Lucky Fish price list belongs with the button that spends it
+    if (group.key === 'side') {
+      html += renderFishStripHtml(gameState);
+    }
+
+    html += '</div>';
   }
-
-  html += '</div>';
-
-  // End Turn sits on its own row below a divider — it is not one of the 8 actions
-  const currentPlayer = gameState.players[gameState.currentPlayerIndex];
-  const turnState = gameState.turnState || {};
-  const endTurnDisabled = !currentPlayer.isHuman;
-  const endTurnHint = endTurnDisabled
-    ? `${currentPlayer.name} (AI) is thinking...`
-    : (turnState.mainActionDone
-      ? 'Main action taken — safe to end your turn'
-      : 'Main action not yet taken');
-  const endTurnTitle = endTurnDisabled
-    ? `Waiting for ${currentPlayer.name} (AI) to finish their turn`
-    : 'Finish your turn and pass to the next player';
-
-  html += `
-    <div class="ff-turn-controls">
-      <span class="ff-turn-controls-hint">${endTurnHint}</span>
-      <button
-        class="ff-end-turn-button ${endTurnDisabled ? 'disabled' : ''}"
-        data-action="endTurn"
-        title="${endTurnTitle}"
-        ${endTurnDisabled ? 'disabled' : ''}
-      >
-        End Turn
-      </button>
-    </div>
-  `;
 
   container.innerHTML = html;
 
@@ -314,15 +471,49 @@ function renderActionMenu(gameState, container, onPlayerAction) {
       }
     });
   });
+}
 
-  // End Turn button
+/**
+ * Undo / End Turn. They belong to the turn rather than to the 8 actions, so
+ * they sit at the foot of the action column, below whatever panel is open.
+ */
+function renderTurnControls(gameState, container, onPlayerAction) {
+  const currentPlayer = gameState.players[gameState.currentPlayerIndex];
+  const turnState = gameState.turnState || {};
+  const endTurnDisabled = !currentPlayer.isHuman;
+  const endTurnHint = endTurnDisabled
+    ? `${currentPlayer.name} (AI) is thinking...`
+    : (turnState.mainActionDone
+      ? 'Main action taken — safe to end your turn'
+      : 'Main action not yet taken');
+  const endTurnTitle = endTurnDisabled
+    ? `Waiting for ${currentPlayer.name} (AI) to finish their turn`
+    : 'Finish your turn and pass to the next player';
+
+  container.innerHTML = `
+    <span class="ff-turn-controls-hint">${endTurnHint}</span>
+    <div class="ff-turn-controls-buttons">
+      <button
+        class="ff-undo-button"
+        onclick="document.getElementById('undoBtn').click()"
+        title="Undo the last action"
+      >
+        Undo
+      </button>
+      <button
+        class="ff-end-turn-button ${endTurnDisabled ? 'disabled' : ''}"
+        data-action="endTurn"
+        title="${endTurnTitle}"
+        ${endTurnDisabled ? 'disabled' : ''}
+      >
+        End Turn
+      </button>
+    </div>
+  `;
+
   const endTurnBtn = container.querySelector('.ff-end-turn-button:not(:disabled)');
-  if (endTurnBtn) {
-    endTurnBtn.addEventListener('click', () => {
-      if (onPlayerAction) {
-        onPlayerAction('endTurn');
-      }
-    });
+  if (endTurnBtn && onPlayerAction) {
+    endTurnBtn.addEventListener('click', () => onPlayerAction('endTurn'));
   }
 }
 
@@ -404,17 +595,6 @@ const METRIC_UNITS = {
   pagodaHeight:      'floors high',
 };
 
-const REWARD_TILE_LABELS = {
-  [REWARD_TILES.MOVE_3]:      'Bonus Move 3',
-  [REWARD_TILES.RECRUIT_2]:   'Recruit 2',
-  [REWARD_TILES.GAIN_3_COINS]:'Gain 3 Coins',
-  [REWARD_TILES.FREE_PAGODA]: 'Free Pagoda Floor',
-};
-
-function rewardTileLabel(tile) {
-  return REWARD_TILE_LABELS[tile] || tile || '—';
-}
-
 /**
  * "3 / 4 islands with workers", or for the `N x2` cards
  * "1 / 2 islands at 3+ (best 4)".
@@ -456,10 +636,6 @@ function summarisePublicStack(gameState, stack, playerId) {
   };
 }
 
-/** Is a private goal card a placeholder (unwritten content, auto-allowed)? */
-function isPlaceholderGoal(goal) {
-  return typeof goal.condition === 'string' || goal.condition == null;
-}
 
 // ---------------------------------------------------------------------------
 // Side-action panels: Public Goal, Private Goal, Crow, Lucky Fish
@@ -484,8 +660,7 @@ function renderPublicGoalPanel(gameState, container, onPlayerAction) {
       <li class="ff-claim-row ${summary.met ? 'ff-claim-row--met' : 'ff-claim-row--unmet'}">
         <span class="ff-claim-name">${stack.name} <em>${summary.card.label}</em></span>
         <span class="ff-claim-detail">
-          ${summary.card.vp} VP + ${rewardTileLabel(stack.rewardTile)}
-          &nbsp;·&nbsp; ${summary.text}
+          ${summary.card.vp} VP &nbsp;·&nbsp; ${summary.text}
         </span>
         <button
           class="ff-panel-button ${summary.met ? 'ff-panel-button--primary' : ''}"
@@ -520,21 +695,29 @@ function renderPrivateGoalPanel(gameState, container, onPlayerAction) {
   const goals = player.privateGoals || [];
 
   const rows = goals.map((goal, index) => {
-    const placeholder = isPlaceholderGoal(goal);
-    const detail = placeholder
-      ? `${goal.condition} <em class="ff-placeholder-note">(placeholder — always claimable)</em>`
-      : describeGoalProgress(describeProgress(gameState, player.id, goal.condition), goal.condition);
+    // All 50 cards from §11 carry a real, machine-checkable condition, so the
+    // met state is genuine — the row used to be hard-coded `--met`, which showed
+    // every unmet goal styled as claimable and offered live claim buttons the
+    // engine then refused.
+    const progress = describeProgress(gameState, player.id, goal.condition);
+    const met = progress.met;
+    const disabled = met ? '' : 'disabled';
+    const why = met ? '' : ' title="You do not meet this goal yet"';
 
     return `
-      <li class="ff-claim-row ff-claim-row--met">
-        <span class="ff-claim-name">Private Goal ${goal.id} <em>${goal.vp} VP</em></span>
-        <span class="ff-claim-detail">${detail}</span>
+      <li class="ff-claim-row ${met ? 'ff-claim-row--met' : ''}">
+        <span class="ff-claim-name">${goal.title} <em>${goal.vp} VP</em></span>
+        <span class="ff-claim-text">${goal.text}</span>
+        <span class="ff-claim-detail">
+          ${describeGoalProgress(progress, goal.condition)}
+          <span class="ff-goal-badge ff-goal-badge--${met ? 'met' : 'unmet'}">${met ? 'READY' : 'NOT YET'}</span>
+        </span>
         <span class="ff-claim-buttons">
-          <button class="ff-panel-button ff-panel-button--primary"
+          <button class="ff-panel-button ff-panel-button--primary" ${disabled}${why}
                   data-panel-action="claimPrivateGoal"
                   data-goal-index="${index}"
                   data-reward="coins">${goal.vp} VP + 2 coins</button>
-          <button class="ff-panel-button ff-panel-button--primary"
+          <button class="ff-panel-button ff-panel-button--primary" ${disabled}${why}
                   data-panel-action="claimPrivateGoal"
                   data-goal-index="${index}"
                   data-reward="worker">${goal.vp} VP + recruit 1</button>
@@ -551,8 +734,8 @@ function renderPrivateGoalPanel(gameState, container, onPlayerAction) {
         <span class="ff-move-coins">Side action · secret to you · pick the reward you want</span>
       </div>
       <div class="ff-action-panel-note">
-        Private goal card content has not been written yet — every card below carries a
-        placeholder condition the engine cannot check, so it is always claimable.
+        Reveal a goal you have met to score it, and take either 2 coins or 1 recruit
+        (§7.2). One goal per turn, public or private.
       </div>
       <ul class="ff-claim-list">${rows || '<li class="ff-move-list-empty">No private goals in hand.</li>'}</ul>
       <div class="ff-action-panel-buttons">
@@ -564,6 +747,15 @@ function renderPrivateGoalPanel(gameState, container, onPlayerAction) {
   attachPanelButtons(container, onPlayerAction);
 }
 
+/**
+ * Take the Crow (§7.3, R2).
+ *
+ * The whole economy of this action changed: the 4 VP is charged on EVERY take,
+ * not once per player ever, and there is no buyback — the Crow only leaves you
+ * when somebody else takes it off you. So the panel has three jobs: refuse the
+ * action below 4 VP, show the exact score the take will leave you on, and be
+ * honest that the −10 VP at game end is only escapable if a rival takes it.
+ */
 function renderCrowPanel(gameState, container, onPlayerAction) {
   const player = gameState.players[gameState.currentPlayerIndex];
   const holderIndex = gameState.crowHolder;
@@ -571,20 +763,21 @@ function renderCrowPanel(gameState, container, onPlayerAction) {
     ? gameState.players[holderIndex]
     : null;
 
-  // Mirrors takeCrowGoal(): the -4 VP is paid once per player, ever, and never
-  // by a player who already holds the Crow.
-  const firstTime = !(gameState.crowPenaltyPaid || []).includes(player.id)
-    && holderIndex !== player.id;
+  // R2 — 4+ VP to take it, and 4 VP charged every single time
+  const canAfford = player.score >= CROW.entryRequirement;
+  const blockReason = canAfford
+    ? null
+    : `You need ${CROW.entryRequirement} VP to take the Crow and you have ${player.score}.`;
 
-  const costLine = firstTime
-    ? `<strong class="ff-crow-cost">−${CROW.firstTimePenalty} VP</strong>
-       — your first time taking the Crow. Score ${player.score} &rarr; ${player.score - CROW.firstTimePenalty}.`
-    : `<strong class="ff-crow-free">No VP cost</strong> — you have already paid the
-       ${CROW.firstTimePenalty} VP for the Crow once, and it is never charged twice.`;
+  const costLine = canAfford
+    ? `<strong class="ff-crow-cost">−${CROW.takeCost} VP, charged every time you take it.</strong>
+       Score ${player.score} &rarr; ${player.score - CROW.takeCost}.`
+    : `<strong class="ff-crow-cost">${blockReason}</strong>`;
 
   const holderLine = holder
     ? (holder.id === player.id
-      ? 'You already hold the Crow — taking it again just re-takes the bonus.'
+      ? `You already hold the Crow — taking it again costs you another ${CROW.takeCost} VP `
+        + 'for another bonus.'
       : `${holder.name} holds the Crow. Taking it costs them nothing.`)
     : 'The Crow is on its board space.';
 
@@ -598,15 +791,22 @@ function renderCrowPanel(gameState, container, onPlayerAction) {
       <div class="ff-action-panel-note">
         ${costLine}<br/>
         ${holderLine}<br/>
-        Holding the Crow at game end costs a further
-        <strong class="ff-crow-cost">−${CROW.endGamePenalty} VP</strong>
-        (you may spend ${CROW.returnCost} coins on a later turn to send it back).
+        While you hold it you gain
+        <strong class="ff-crow-free">+${CROW.incomePerTurn} coins at the start of each of your turns</strong>
+        (from the turn after you take it).<br/>
+        Holding the Crow at game end costs
+        <strong class="ff-crow-cost">−${CROW.endGamePenalty} VP</strong>.
+        There is no buyback — the only way to be rid of it is for another player to take it.
       </div>
       <div class="ff-action-panel-buttons">
-        <button class="ff-panel-button ff-panel-button--primary"
-                data-panel-action="crowTake" data-bonus="recruit2">Take + Recruit 2</button>
-        <button class="ff-panel-button ff-panel-button--primary"
-                data-panel-action="crowTake" data-bonus="coins3">Take + Gain 3 Coins</button>
+        <button class="ff-panel-button ${canAfford ? 'ff-panel-button--primary' : ''}"
+                data-panel-action="crowTake" data-bonus="recruit2"
+                title="${blockReason || `Pay ${CROW.takeCost} VP, then recruit 2 workers onto a start island`}"
+                ${canAfford ? '' : 'disabled'}>Take + Recruit 2</button>
+        <button class="ff-panel-button ${canAfford ? 'ff-panel-button--primary' : ''}"
+                data-panel-action="crowTake" data-bonus="coins3"
+                title="${blockReason || `Pay ${CROW.takeCost} VP, then gain 3 coins`}"
+                ${canAfford ? '' : 'disabled'}>Take + Gain 3 Coins</button>
         <button class="ff-panel-button" data-panel-action="cancelMode">Cancel</button>
       </div>
     </div>
@@ -615,31 +815,42 @@ function renderCrowPanel(gameState, container, onPlayerAction) {
   attachPanelButtons(container, onPlayerAction);
 }
 
+/**
+ * Use a Lucky Fish (§7.4, R1, B8).
+ *
+ * R1: the price is read off THIS player's own track — their 1st fish costs 3,
+ * their 2nd 5, their 3rd 7 — not off a shared 3-slot strip. Slots never block:
+ * every player climbs their own ladder independently.
+ * B8: the extra action may be any of the FOUR main actions. Move 3 used to be
+ * excluded here; it is not excluded by the rules.
+ */
 function renderFishPanel(gameState, container, onPlayerAction) {
   const player = gameState.players[gameState.currentPlayerIndex];
-  const slot = nextLuckyFishSlot(gameState);
+  const next = nextLuckyFishForPlayer(player);
 
   const extraActions = [
     { id: 'bridge',   label: 'Build a Bridge' },
     { id: 'pagoda',   label: 'Build a Pagoda' },
+    { id: 'move3',    label: 'Move 3' },
     { id: 'festival', label: 'Hold a Festival' },
   ];
 
-  const affordable = !!slot && player.coins >= slot.cost && player.fish >= 1;
+  const affordable = !!next && player.coins >= next.cost && player.fish >= 1;
 
   const buttons = extraActions.map(extra => {
     let reason = null;
-    if (!slot) reason = 'The Lucky Fish track is full';
+    if (!next) reason = 'All 3 of your fish are already in the Palace';
     else if (player.fish < 1) reason = 'No fish tokens left';
-    else if (player.coins < slot.cost) reason = `Slot ${slot.index + 1} costs ${slot.cost} coins`;
+    else if (player.coins < next.cost) reason = `Your next fish costs ${next.cost} coins`;
     else if (extra.id === 'bridge' && player.bridgeTokensRemaining <= 0) reason = 'No bridge tokens remaining';
     else if (extra.id === 'pagoda' && player.pagodaFloorsRemaining <= 0) reason = 'No pagoda floors remaining';
+    else if (extra.id === 'festival') reason = getActionUnavailableReason(gameState, 'festival');
 
     return `
       <button class="ff-panel-button ${reason ? '' : 'ff-panel-button--primary'}"
               data-panel-action="fishChoose"
               data-extra-action="${extra.id}"
-              title="${reason || `Pay ${slot.cost} coins + 1 fish, then ${extra.label}`}"
+              title="${reason || `Pay ${next.cost} coins + 1 fish, then ${extra.label}`}"
               ${reason ? 'disabled' : ''}>${extra.label}</button>
     `;
   }).join('');
@@ -649,17 +860,21 @@ function renderFishPanel(gameState, container, onPlayerAction) {
     <div class="ff-action-panel">
       <div class="ff-action-panel-header">
         <span class="ff-action-panel-title">Lucky Fish</span>
-        <span class="ff-move-counter">${slot ? `Slot ${slot.index + 1} · ${slot.cost} coins` : 'Track full'}</span>
+        <span class="ff-move-counter">${next
+          ? `Your fish ${next.index + 1} of 3 · ${next.cost} coins`
+          : 'All 3 fish placed'}</span>
         <span class="ff-move-coins">You have ${player.coins} coins and ${player.fish} fish</span>
       </div>
 
       ${renderFishTrackHtml(gameState)}
 
       <div class="ff-action-panel-note">
-        Pay the leftmost free slot's cost plus 1 fish, then immediately take an extra
-        <strong>Bridge, Pagoda or Festival</strong> action — never Move 3 and never another goal.
-        The extra action does not use up your main action.
-        ${affordable ? '' : '<em>You cannot afford the next slot right now.</em>'}
+        Place one of your fish in the Palace and pay <strong>your own</strong> next price
+        (3, then 5, then 7 coins — every player climbs their own ladder), then immediately
+        take an extra <strong>Bridge, Pagoda, Move 3 or Festival</strong> action.
+        The extra action does not use up your main action, and your fish all come back
+        when a festival is held on an island where you have a worker.
+        ${affordable ? '' : '<em>You cannot afford your next fish right now.</em>'}
       </div>
 
       <div class="ff-action-panel-buttons">
@@ -672,29 +887,94 @@ function renderFishPanel(gameState, container, onPlayerAction) {
   attachPanelButtons(container, onPlayerAction);
 }
 
-/** The 3-slot Lucky Fish track (costs 3 / 5 / 7 and who occupies each slot). */
+/**
+ * The Lucky Fish tracks — one row per player (R1).
+ *
+ * There is no shared 3-slot strip any more. Each player has their own 3/5/7
+ * ladder and their own `fishPlaced` position on it, so the panel has to show
+ * every player's ladder to be readable: you need to see that a rival's next
+ * fish costs 7 while yours still costs 3.
+ */
 function renderFishTrackHtml(gameState) {
-  const track = gameState.luckyFishTrack || [];
-  const next = nextLuckyFishSlot(gameState);
+  const currentId = gameState.currentPlayerIndex;
 
-  const slots = LUCKY_FISH_COSTS.map((cost, index) => {
-    const occupantId = track[index];
-    const occupied = occupantId !== null && occupantId !== undefined;
-    const occupant = occupied ? gameState.players[occupantId] : null;
-    const isNext = next && next.index === index;
+  return gameState.players.map(player => {
+    const placed = player.fishPlaced || 0;
+    const next = nextLuckyFishForPlayer(player);
+
+    const slots = LUCKY_FISH_COSTS.map((cost, index) => {
+      const spent = index < placed;
+      const isNext = next && next.index === index;
+      return `
+        <div class="ff-fish-slot ${spent ? 'ff-fish-slot--taken' : 'ff-fish-slot--free'} ${isNext ? 'ff-fish-slot--next' : ''}"
+             data-slot-index="${index}">
+          <div class="ff-fish-slot-cost">${cost}<span>c</span></div>
+          <div class="ff-fish-slot-owner" ${spent ? `style="color: var(--player-${player.color});"` : ''}>
+            ${spent ? 'placed' : (isNext ? 'next' : 'free')}
+          </div>
+        </div>
+      `;
+    }).join('');
 
     return `
-      <div class="ff-fish-slot ${occupied ? 'ff-fish-slot--taken' : 'ff-fish-slot--free'} ${isNext ? 'ff-fish-slot--next' : ''}"
-           data-slot-index="${index}">
-        <div class="ff-fish-slot-cost">${cost}<span>c</span></div>
-        <div class="ff-fish-slot-owner" ${occupant ? `style="color: var(--player-${occupant.color});"` : ''}>
-          ${occupant ? occupant.name : (isNext ? 'next' : 'free')}
+      <div class="ff-fish-player-track ${player.id === currentId ? 'ff-fish-player-track--active' : ''}">
+        <div class="ff-fish-player-name" style="color: var(--player-${player.color});">
+          ${player.name}
+          <span class="ff-fish-player-state">
+            ${placed}/3 in Palace · ${player.fish} in supply
+          </span>
         </div>
+        <div class="ff-fish-track">${slots}</div>
+      </div>
+    `;
+  }).join('');
+}
+
+/**
+ * The Lucky Fish price list, compact enough to sit under the Lucky Fish button
+ * in the action column: one row per player, three pips each (3 / 5 / 7 coins),
+ * filled in that player's colour once spent. It is what you weigh when deciding
+ * whether to press the button, so it belongs next to the button — not filed
+ * among the goals.
+ */
+function renderFishStripHtml(gameState) {
+  const currentId = gameState.currentPlayerIndex;
+
+  const rows = gameState.players.map(player => {
+    const placed = player.fishPlaced || 0;
+    const next = nextLuckyFishForPlayer(player);
+
+    const pips = LUCKY_FISH_COSTS.map((cost, index) => {
+      const spent = index < placed;
+      const isNext = next && next.index === index;
+      return `
+        <span class="ff-fish-pip ${spent ? 'ff-fish-pip--spent' : ''} ${isNext ? 'ff-fish-pip--next' : ''}"
+              ${spent ? `style="background: var(--player-${player.color});"` : ''}
+              title="${cost} coins${spent ? ' — spent' : (isNext ? ' — next for this player' : '')}">${cost}</span>
+      `;
+    }).join('');
+
+    return `
+      <div class="ff-fish-row ${player.id === currentId ? 'ff-fish-row--active' : ''}">
+        <span class="ff-fish-row-name">
+          <span class="ff-fish-row-dot" style="background: var(--player-${player.color});"></span>${player.name}
+        </span>
+        <span class="ff-fish-row-pips">${pips}</span>
+        <span class="ff-fish-row-supply" title="Fish tokens left in supply">${player.fish}<img
+          class="ff-fish-row-icon" src="images/icons/fish.png" alt=" fish" /></span>
       </div>
     `;
   }).join('');
 
-  return `<div class="ff-fish-track">${slots}</div>`;
+  return `
+    <div class="ff-fish-strip">
+      <div class="ff-fish-strip-head">
+        <img class="ff-fish-strip-icon" src="images/icons/lucky_fish.png" alt="" />
+        <span>Lucky Fish — cost of your next fish</span>
+      </div>
+      ${rows}
+    </div>
+  `;
 }
 
 function renderMove3Panel(gameState, container, onPlayerAction) {
@@ -708,13 +988,20 @@ function renderMove3Panel(gameState, container, onPlayerAction) {
   if (movements.length === 0) {
     moveList = '<li class="ff-move-list-empty">No moves queued yet.</li>';
   } else {
-    moveList = movements.map((m, idx) => `
-      <li class="ff-move-list-item">
-        <span class="ff-move-list-index">${idx + 1}.</span>
-        <span class="ff-move-list-path">${describePath(m.path)}</span>
-        <span class="ff-move-list-cost">${describeToll(m.cost)}</span>
-      </li>
-    `).join('');
+    moveList = movements.map((m, idx) => {
+      // R3: a free move is a run through your own network; a 1-coin move is a
+      // single hop across one rival bridge, and the coin goes to its owner.
+      const kind = m.cost === 0
+        ? `your own bridges (${m.path.length - 1} bridge${m.path.length === 2 ? '' : 's'})`
+        : `across ${m.tollOwner ? `${m.tollOwner}'s` : "a rival's"} bridge`;
+      return `
+        <li class="ff-move-list-item">
+          <span class="ff-move-list-index">${idx + 1}.</span>
+          <span class="ff-move-list-path">${describePath(m.path)} <em>${kind}</em></span>
+          <span class="ff-move-list-cost">${describeToll(m.cost)}</span>
+        </li>
+      `;
+    }).join('');
   }
 
   container.style.display = 'block';
@@ -726,6 +1013,13 @@ function renderMove3Panel(gameState, container, onPlayerAction) {
         <span class="ff-move-coins">
           Coins ${player.coins}${coinsSpent > 0 ? ` &rarr; ${player.coins - coinsSpent} (${coinsSpent} in tolls)` : ''}
         </span>
+      </div>
+
+      <div class="ff-action-panel-note">
+        One movement is <strong>either</strong> a run through your own connected bridges — any
+        length, free — <strong>or</strong> a single hop across <strong>one</strong> rival bridge,
+        costing 1 coin paid to its owner. Crossing rival territory and continuing on the far side
+        takes a separate movement for each leg.
       </div>
 
       <ol class="ff-move-list">${moveList}</ol>
@@ -745,12 +1039,30 @@ function renderMove3Panel(gameState, container, onPlayerAction) {
   attachPanelButtons(container, onPlayerAction);
 }
 
+/**
+ * Recruit workers (R7).
+ *
+ * Where a recruited worker may go depends entirely on HOW it was obtained, so
+ * the panel has two shapes:
+ *   'start'  — Crow bonus, private-goal bonus, medium-island pagoda reward:
+ *              the worker goes on EITHER START ISLAND, player's choice.
+ *   'bridge' — a water reward collected by a new bridge: the worker goes on
+ *              either of the TWO ISLANDS THAT BRIDGE CONNECTS, player's choice.
+ * The legal islands themselves are computed in main.js and arrive here in
+ * `recruitData.legalIslands`; this only renders the count and the reason.
+ */
 function renderRecruitPanel(gameState, container, onPlayerAction) {
   const data = readModeData('recruitData');
   const count = data.count || 0;
   const placed = data.placed || 0;
   const player = gameState.players[gameState.currentPlayerIndex];
   const shortfall = (data.requested || count) > count;
+  const legal = data.legalIslands || [];
+  const isBridge = data.source === 'bridge';
+
+  const where = isBridge
+    ? `Water reward — place on either island the new bridge connects: <strong>${legal.join(' or ') || '—'}</strong>.`
+    : `Place on either <strong>start island</strong> (${legal.join(' or ') || 'both are full'}).`;
 
   container.style.display = 'block';
   container.innerHTML = `
@@ -762,8 +1074,8 @@ function renderRecruitPanel(gameState, container, onPlayerAction) {
       </div>
 
       <div class="ff-action-panel-note">
-        Click an island where you already have a worker. Islands at their worker cap
-        (all players counted) are not offered.
+        ${where}
+        Islands at their worker cap (all players counted) are not offered.
         ${shortfall ? `<em>Your supply only covers ${count} of the ${data.requested} workers.</em>` : ''}
       </div>
 
@@ -1055,10 +1367,25 @@ function renderBoardSimple(gameState, svgContainer) {
     `;
   }
 
-  // Render water reward tiles: each occupies 1 grid cell with 80% scaled icon centered
+  // Render water reward tiles: each occupies 1 grid cell with 80% scaled icon centered.
+  //
+  // A reward is collected the moment a bridge segment lands on its cell (§5.1) and can
+  // never be collected again, so once that happens the icon is spent and only clutters
+  // the map — the bridge is drawn over the same cell anyway. Skip any reward whose cell
+  // now carries a bridge. Same `"x,y"` key convention as the occupancy check used by the
+  // bridge-path tracer below.
+  const bridgedCells = new Set();
+  for (const bridge of gameState.bridges) {
+    for (const cell of bridge.cells || []) {
+      bridgedCells.add(`${cell.x},${cell.y}`);
+    }
+  }
+
   const iconScale = 0.8;
   const iconOffset = (1 - iconScale) / 2; // 10% margin on each side
   for (const waterBonus of board.waterBonuses) {
+    if (bridgedCells.has(`${waterBonus.x},${waterBonus.y}`)) continue;
+
     const xPx = waterBonus.x * cellSizePixels;
     const yPx = waterBonus.y * cellSizePixels;
     const iconSizePx = cellSizePixels * iconScale;
@@ -1099,6 +1426,9 @@ function renderBoardSimple(gameState, svgContainer) {
   // Determine which islands are selectable (especially for bridge mode with source selected)
   let selectableIslands = new Set();
   let islandsWithWorkers = new Set();
+  // Islands that are NOT legal targets but are still worth a click, because the
+  // player deserves to be told why rather than have the click do nothing (B4).
+  let illegalIslands = new Set();
   let sourceIsland = null;
 
   const currentPlayer = gameState.players[gameState.currentPlayerIndex];
@@ -1138,11 +1468,26 @@ function renderBoardSimple(gameState, svgContainer) {
       selectableIslands.add(islandId);
       islandsWithWorkers.add(islandId);
     }
-  } else if (currentActionMode === 'pagoda' || currentActionMode === 'festival') {
-    // Single-island actions: every island is a candidate; the engine rejects
-    // the illegal ones with a message
+  } else if (currentActionMode === 'pagoda') {
+    // B4 — a pagoda may NEVER be built on a start island (§5.2). Starters are
+    // rendered as illegal rather than simply inert, so a click explains itself.
     for (const islandDef of board.islands) {
-      selectableIslands.add(islandDef.id);
+      if (gameState.islands[islandDef.id].isStarter) {
+        illegalIslands.add(islandDef.id);
+      } else {
+        selectableIslands.add(islandDef.id);
+      }
+    }
+  } else if (currentActionMode === 'festival') {
+    // Every non-starter island is a candidate; islands that fail one of the
+    // four §5.4 requirements are marked illegal and explain themselves on click.
+    for (const islandDef of board.islands) {
+      const blocked = getFestivalBlockReason(gameState, islandDef.id, currentPlayer.id);
+      if (blocked) {
+        illegalIslands.add(islandDef.id);
+      } else {
+        selectableIslands.add(islandDef.id);
+      }
     }
   }
   // Every other mode (publicGoal, privateGoal, crow, fish, bridgeMovement) is
@@ -1167,10 +1512,14 @@ function renderBoardSimple(gameState, svgContainer) {
       } else {
         islandClass = 'ff-island-overlay--selectable';
       }
+    } else if (illegalIslands.has(island.id)) {
+      islandClass = 'ff-island-overlay--illegal';
     }
     if (sourceIsland === island.id) {
       islandClass += ' ff-island-overlay--source';
     }
+
+    const clickable = selectableIslands.has(island.id) || illegalIslands.has(island.id);
 
     html += `
       <div class="ff-island-overlay ${islandClass}" data-island-id="${island.id}" style="
@@ -1179,7 +1528,7 @@ function renderBoardSimple(gameState, svgContainer) {
         top: ${yPx}px;
         width: ${sizePx}px;
         height: ${sizePx}px;
-        cursor: ${selectableIslands.has(island.id) ? 'pointer' : 'default'};
+        cursor: ${clickable ? 'pointer' : 'default'};
       ">
     `;
 
@@ -1440,7 +1789,9 @@ function renderBoardSimple(gameState, svgContainer) {
 
   // Attach island overlay click handlers
   if (currentActionMode && svgContainer._onPlayerAction) {
-    svgContainer.querySelectorAll('.ff-island-overlay--selectable, .ff-island-overlay--has-worker').forEach(overlay => {
+    svgContainer.querySelectorAll(
+      '.ff-island-overlay--selectable, .ff-island-overlay--has-worker, .ff-island-overlay--illegal'
+    ).forEach(overlay => {
       overlay.addEventListener('click', (e) => {
         const islandId = e.currentTarget.dataset.islandId;
         svgContainer._onPlayerAction({
@@ -1495,6 +1846,14 @@ function renderBoardSimple(gameState, svgContainer) {
   }
 }
 
+/**
+ * Every island `islandId` has a board connection to.
+ *
+ * B10: deliberately independent of what is already built. Up to 3 bridges may
+ * share a connection, so a neighbour stays a legal bridge target while free
+ * lanes remain — `isValidStartingLocation()` below is what rules a lane out,
+ * by checking that specific starting cell and its path, not the connection.
+ */
 function getAdjacentIslands(gameState, islandId) {
   const adjacent = [];
   for (const connection of gameState.board.connections) {
@@ -1537,6 +1896,10 @@ function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
   // 2. No existing bridge cells block the path
   // 3. No other bridge uses this starting location
   // 4. Player has enough coins (each cell costs $1)
+  //
+  // B10: note what is NOT checked — whether the connection already carries a
+  // bridge. Up to 3 may share one, so a second and third lane are offered as
+  // long as their own cells are clear. The engine rejects the 4th.
   const sourceIsland = gameState.board.islands.find(i => i.id === sourceIslandId);
   if (!sourceIsland) return false;
 
@@ -1640,68 +2003,47 @@ function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
 }
 
 function renderLeftPanel(gameState, container) {
-  let html = '<div style="padding: 10px;">';
-
-  // Current turn summary: whose turn, and what they still have available
-  const activePlayer = gameState.players[gameState.currentPlayerIndex];
-  const turnState = gameState.turnState || {};
-  const mainDone = !!turnState.mainActionDone;
-  const sideDone = !!turnState.sideActionDone;
-
-  html += `
-    <div class="ff-turn-status">
-      <h3 class="ff-turn-status-title">Current Turn</h3>
-      <div class="ff-turn-status-player" style="color: var(--player-${activePlayer.color});">
-        ${activePlayer.name} ${activePlayer.isHuman ? '(You)' : '(AI)'}
-      </div>
-      <div class="ff-stat">
-        <span class="ff-stat-label">Main action:</span>
-        <span class="ff-turn-flag ${mainDone ? 'ff-turn-flag--used' : 'ff-turn-flag--available'}">
-          ${mainDone ? 'Used' : 'Available'}
-        </span>
-      </div>
-      <div class="ff-stat">
-        <span class="ff-stat-label">Side action:</span>
-        <span class="ff-turn-flag ${sideDone ? 'ff-turn-flag--used' : 'ff-turn-flag--available'}">
-          ${sideDone ? 'Used' : 'Available'}
-        </span>
-      </div>
-    </div>
-  `;
-
-  html += '<h3>Players</h3>';
+  // Whose turn it is and what they have left is carried by the action column;
+  // this column is purely the players' running totals.
+  let html = '<h3 class="ff-column-title">Players</h3><div class="ff-column-body">';
 
   for (const player of gameState.players) {
     const isActive = player.id === gameState.currentPlayerIndex;
     const activeClass = isActive ? 'ff-player-panel--active' : '';
 
+    // Same art the player sees on the board, so a count is recognisable without
+    // reading it. The worker takes that player's own colour.
+    const stats = [
+      { key: 'score',   label: 'Score',   icon: 'vp',   value: player.score,
+        title: 'Victory points' },
+      { key: 'coins',   label: 'Coins',   icon: 'coin', value: player.coins,
+        title: 'Coins in hand' },
+      { key: 'fish',    label: 'Fish',    icon: 'fish', value: player.fish,
+        title: 'Lucky Fish tokens' },
+      { key: 'workers', label: 'Workers', icon: `worker_${player.color}`, value: player.workersInPersonalSupply,
+        title: 'Workers in personal supply' },
+      { key: 'bridges', label: 'Bridges', icon: 'bridge', value: player.bridgeTokensRemaining,
+        title: 'Bridge tokens remaining' },
+      { key: 'pagoda',  label: 'Pagoda',  icon: 'pagoda', value: player.pagodaFloorsRemaining,
+        title: 'Pagoda floors remaining' },
+    ];
+
+    const statCells = stats.map(stat => `
+      <div class="ff-pstat ff-pstat--${stat.key}" title="${stat.title}: ${stat.value}">
+        <img class="ff-pstat-icon" src="images/icons/${stat.icon}.png" alt="" />
+        <span class="ff-pstat-value">${stat.value}</span>
+        <span class="ff-pstat-label">${stat.label}</span>
+      </div>
+    `).join('');
+
     html += `
-      <div class="ff-player-panel ${activeClass}">
-        <h4 style="color: var(--player-${player.color});">${player.name}</h4>
-        <div class="ff-stat">
-          <span class="ff-stat-label">Score:</span>
-          <span class="ff-stat-value">${player.score}</span>
-        </div>
-        <div class="ff-stat">
-          <span class="ff-stat-label">Coins:</span>
-          <span class="ff-stat-value">${player.coins}</span>
-        </div>
-        <div class="ff-stat">
-          <span class="ff-stat-label">Fish:</span>
-          <span class="ff-stat-value">${player.fish}</span>
-        </div>
-        <div class="ff-stat">
-          <span class="ff-stat-label">Workers:</span>
-          <span class="ff-stat-value">${player.workersInPersonalSupply}</span>
-        </div>
-        <div class="ff-stat">
-          <span class="ff-stat-label">Bridges:</span>
-          <span class="ff-stat-value">${player.bridgeTokensRemaining}</span>
-        </div>
-        <div class="ff-stat">
-          <span class="ff-stat-label">Pagoda:</span>
-          <span class="ff-stat-value">${player.pagodaFloorsRemaining}</span>
-        </div>
+      <div class="ff-player-panel ${activeClass}"
+           style="--player-accent: var(--player-${player.color});
+                  --player-tint: var(--player-${player.color}-tint);">
+        <h4 style="color: var(--player-${player.color});">
+          ${player.name}${isActive ? '<span class="ff-player-turn-tag">on turn</span>' : ''}
+        </h4>
+        <div class="ff-player-stats">${statCells}</div>
       </div>
     `;
   }
@@ -1725,18 +2067,18 @@ function getPlayerColorTintFilter(playerColor) {
 }
 
 function renderRightPanel(gameState, container, onPlayerAction) {
-  let html = '<div style="padding: 10px;">';
-
-  html += '<h3>Game State</h3>';
+  let html = '<h3 class="ff-column-title">Goals &amp; game state</h3><div class="ff-column-body">';
 
   html += `
-    <div class="ff-stat">
-      <span class="ff-stat-label">Sorin Supply:</span>
-      <span class="ff-stat-value">${gameState.sorinSupply}</span>
-    </div>
-    <div class="ff-stat">
-      <span class="ff-stat-label">Turn:</span>
-      <span class="ff-stat-value">${gameState.turnCount}</span>
+    <div class="ff-game-state-strip">
+      <div class="ff-stat">
+        <span class="ff-stat-label">Sorin Supply:</span>
+        <span class="ff-stat-value">${gameState.sorinSupply}</span>
+      </div>
+      <div class="ff-stat">
+        <span class="ff-stat-label">Turn:</span>
+        <span class="ff-stat-value">${gameState.turnCount}</span>
+      </div>
     </div>
   `;
 
@@ -1752,9 +2094,14 @@ function renderRightPanel(gameState, container, onPlayerAction) {
 /**
  * The Goal Zone — the lower half of the physical board.
  *
- * Four public goal stacks (top card, threshold, VP, reward tile, cards left and
- * the CURRENT PLAYER'S live progress toward the top card), the current human
- * player's private goal hand, the Crow's board space and the Lucky Fish track.
+ * Four public goal stacks (top card, threshold, VP, cards left and the CURRENT
+ * PLAYER'S live progress toward the top card), the current human player's
+ * private goal hand, the Crow's board space and the per-player Lucky Fish
+ * tracks.
+ *
+ * R4: public goal reward tiles are not a rule. A public goal awards ONLY the VP
+ * printed on the card, so there is no reward chip on a stack and claiming one
+ * never chains into a follow-up mode.
  *
  * The progress readout is the point of this panel: without it the stacks are
  * decoration, and a learning player has no way to see which goal is one bridge
@@ -1764,12 +2111,22 @@ function renderGoalZone(gameState) {
   const player = gameState.players[gameState.currentPlayerIndex];
   const claimMode = getActionModeInfo() === 'publicGoal';
 
-  let html = `
-    <h3 style="margin-top: 20px;">Goal Zone</h3>
-    <div class="ff-goal-zone-note">Progress shown for ${player.name}</div>
-  `;
+  // Three separate places to score, so three separate sections: each one is
+  // banded in its own colour and headed by the piece's own art, because a
+  // single undifferentiated run of cards was impossible to navigate.
+  let html = '';
 
   // --- Public goal stacks ---
+  html += `
+    <section class="ff-goal-section ff-goal-section--public">
+      <h3 class="ff-goal-section-head">
+        <img class="ff-goal-section-icon" src="images/icons/goal_public.png" alt="" />
+        <span class="ff-goal-section-title">Public Goals</span>
+        <span class="ff-goal-section-tag">shared</span>
+      </h3>
+      <div class="ff-goal-zone-note">Anyone may claim these — progress shown for ${player.name}</div>
+  `;
+
   gameState.publicGoalStacks.forEach((stack, index) => {
     const summary = summarisePublicStack(gameState, stack, player.id);
 
@@ -1782,7 +2139,6 @@ function renderGoalZone(gameState) {
           </div>
           <div class="ff-goal-stack-text">All 6 cards claimed.</div>
           <div class="ff-goal-stack-foot">
-            <span class="ff-goal-reward">${rewardTileLabel(stack.rewardTile)}</span>
             <span class="ff-goal-remaining">0 left</span>
           </div>
         </div>
@@ -1819,50 +2175,65 @@ function renderGoalZone(gameState) {
         </div>
         <div class="ff-goal-progress-text">${summary.text}</div>
         <div class="ff-goal-stack-foot">
-          <span class="ff-goal-reward">${rewardTileLabel(stack.rewardTile)}</span>
           <span class="ff-goal-remaining">${stack.cards.length} card${stack.cards.length === 1 ? '' : 's'} left</span>
         </div>
       </div>
     `;
   });
 
+  html += '</section>';
+
   // --- Private goal hand (secret: only ever the human player on turn) ---
-  html += '<h3 style="margin-top: 16px;">Private Goals</h3>';
+  html += `
+    <section class="ff-goal-section ff-goal-section--private">
+      <h3 class="ff-goal-section-head">
+        <img class="ff-goal-section-icon" src="images/icons/goal_private.png" alt="" />
+        <span class="ff-goal-section-title">Private Goals</span>
+        <span class="ff-goal-section-tag">yours</span>
+      </h3>
+  `;
   if (!player.isHuman) {
     html += `<div class="ff-goal-zone-note">Hidden while ${player.name} (AI) is on turn.</div>`;
   } else if (!player.privateGoals || player.privateGoals.length === 0) {
     html += '<div class="ff-goal-zone-note">No private goals left in hand.</div>';
   } else {
     for (const goal of player.privateGoals) {
-      const placeholder = isPlaceholderGoal(goal);
+      const progress = describeProgress(gameState, player.id, goal.condition);
       html += `
-        <div class="ff-private-goal">
+        <div class="ff-private-goal ${progress.met ? 'ff-private-goal--met' : ''}">
           <div class="ff-goal-stack-top">
-            <span class="ff-goal-stack-name">Private Goal ${goal.id}</span>
+            <span class="ff-goal-stack-name">${goal.title}</span>
             <span class="ff-goal-vp">${goal.vp} VP</span>
           </div>
-          <div class="ff-goal-stack-text">
-            ${placeholder
-              ? `${goal.condition}<br/><em class="ff-placeholder-note">(placeholder — always claimable)</em>`
-              : describeGoalProgress(describeProgress(gameState, player.id, goal.condition), goal.condition)}
+          <div class="ff-goal-stack-text">${goal.text}</div>
+          <div class="ff-goal-stack-target">
+            <span class="ff-goal-remaining">${describeGoalProgress(progress, goal.condition)}</span>
+            <span class="ff-goal-badge ff-goal-badge--${progress.met ? 'met' : 'unmet'}">${progress.met ? 'READY' : 'NOT YET'}</span>
           </div>
         </div>
       `;
     }
   }
 
+  html += '</section>';
+
   // --- Crow board space ---
-  html += '<h3 style="margin-top: 16px;">Crow (Karasu)</h3>';
+  html += `
+    <section class="ff-goal-section ff-goal-section--crow">
+      <h3 class="ff-goal-section-head">
+        <img class="ff-goal-section-icon" src="images/icons/crow.png" alt="" />
+        <span class="ff-goal-section-title">The Crow</span>
+        <span class="ff-goal-section-tag">karasu</span>
+      </h3>
+  `;
   const holderIndex = gameState.crowHolder;
   const holder = holderIndex !== null && holderIndex !== undefined
     ? gameState.players[holderIndex]
     : null;
   const holdsIt = holder && holder.id === player.id;
-  // "Spend 12 coins to return the Crow" is available at any point on your turn
-  // while you hold it and can afford it. It is NOT a side action, so it never
-  // touches the side-action slot.
-  const canReturn = holdsIt && player.isHuman && player.coins >= CROW.returnCost;
 
+  // R2: there is NO buyback. The Crow only leaves a player when a rival takes
+  // it, so the board space carries the running cost rather than an exit button.
   html += `
     <div class="ff-crow-space ${holder ? 'ff-crow-space--held' : 'ff-crow-space--board'}">
       <div class="ff-crow-line">
@@ -1871,24 +2242,23 @@ function renderGoalZone(gameState) {
           : 'Resting on its board space'}
       </div>
       <div class="ff-goal-zone-note">
-        First time taken: −${CROW.firstTimePenalty} VP · Held at game end: −${CROW.endGamePenalty} VP
+        Needs ${CROW.entryRequirement}+ VP · costs −${CROW.takeCost} VP <em>every</em> take
+        · +${CROW.incomePerTurn} coins at the start of each of the holder's turns
+        · −${CROW.endGamePenalty} VP if still held at game end
       </div>
       ${holdsIt ? `
-        <button class="ff-panel-button ${canReturn ? 'ff-panel-button--primary' : ''}"
-                data-panel-action="crowReturn"
-                title="${canReturn
-                  ? `Spend ${CROW.returnCost} coins to send the Crow back to the board`
-                  : `Returning the Crow costs ${CROW.returnCost} coins — you have ${player.coins}`}"
-                ${canReturn ? '' : 'disabled'}>
-          Return for ${CROW.returnCost} coins
-        </button>
+        <div class="ff-goal-zone-note ff-crow-cost">
+          You hold it: +${CROW.incomePerTurn} coins each turn, but −${CROW.endGamePenalty} VP at
+          the end unless someone takes it off you.
+        </div>
       ` : ''}
     </div>
   `;
 
-  // --- Lucky Fish track ---
-  html += '<h3 style="margin-top: 16px;">Lucky Fish Track</h3>';
-  html += renderFishTrackHtml(gameState);
+  html += '</section>';
+
+  // The Lucky Fish track is not a goal — it is the price list for a side action,
+  // so it lives beside the Lucky Fish button in the action column instead.
 
   return html;
 }
@@ -1906,27 +2276,78 @@ function attachGoalStackHandlers(container, onPlayerAction) {
   });
 }
 
+/**
+ * The end screen (B9, §8 "Final scoring").
+ *
+ * Two things were wrong before: the ranking ignored the coin tie-break and
+ * simply called `scores[0]` the winner, and the screen showed a bare VP total
+ * with none of the end-game arithmetic that produced it.
+ *
+ * Ranking is now: most VP wins; tied on VP, most coins wins; still tied, it is
+ * a SHARED victory (§8 step 5) and every player on the top line is named.
+ *
+ * The per-player breakdown reads `player.endGame`, which
+ * `applyEndGameBonuses()` / `calculateFinalScores()` fill in:
+ *   { chainLength, chainBonus, longestChainBonus, crowPenalty }
+ * It is rendered defensively — if the engine has not populated it (an
+ * abandoned game, an old save) the line simply omits the detail rather than
+ * printing `undefined`.
+ */
 export function renderEndScreen(container, gameState, onRestart) {
-  // Calculate final scores with bonuses
-  const scores = gameState.players.map(p => ({ ...p })).sort((a, b) => b.score - a.score);
+  const scores = gameState.players.map(p => ({ ...p })).sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;   // 1. most points
+    return (b.coins || 0) - (a.coins || 0);              // 2. tie-break: most coins
+  });
 
-  const winner = scores[0];
+  // Everyone level with the leader on BOTH score and coins shares the victory
+  const top = scores[0];
+  const winners = scores.filter(p =>
+    p.score === top.score && (p.coins || 0) === (top.coins || 0));
+  const shared = winners.length > 1;
 
-  const html = `
+  const winnerLine = shared
+    ? `🎉 <strong>Shared victory</strong> — ${winners.map(w => w.name).join(' &amp; ')} `
+      + `tie on <strong>${top.score}</strong> VP and <strong>${top.coins || 0}</strong> coins! 🎉`
+    : `🎉 <strong>${top.name}</strong> wins with <strong>${top.score}</strong> VP! 🎉`;
+
+  const scoreLines = scores.map((p, idx) => {
+    const eg = p.endGame || {};
+    const detail = [];
+
+    if (typeof eg.chainLength === 'number') {
+      detail.push(`Longest own-bridge chain: <strong>${eg.chainLength}</strong> island${eg.chainLength === 1 ? '' : 's'}`
+        + ` (+${eg.chainBonus || 0} VP)`);
+    }
+    if (eg.longestChainBonus) {
+      detail.push(`<span class="ff-end-detail--bonus">Longest chain of all: +${eg.longestChainBonus} VP</span>`);
+    }
+    if (eg.crowPenalty) {
+      detail.push(`<span class="ff-end-detail--penalty">Held the Crow: −${eg.crowPenalty} VP</span>`);
+    }
+    detail.push(`${p.coins || 0} coins`);
+
+    // Rank number: players sharing the top line share rank 1
+    const rank = shared && winners.some(w => w.id === p.id) ? '=1' : `${idx + 1}`;
+
+    return `
+      <div class="ff-score-line">
+        <span class="ff-score-name">${rank}. ${p.name}</span>
+        <span class="ff-score-detail">${detail.join(' &nbsp;·&nbsp; ')}</span>
+        <span class="ff-score-vp">${p.score} VP</span>
+      </div>
+    `;
+  }).join('');
+
+  container.innerHTML = `
     <div class="ff-end-screen">
       <div class="ff-end-content">
         <h1>Game Over!</h1>
-        <div class="ff-winner">
-          🎉 <strong>${winner.name}</strong> wins with <strong>${winner.score}</strong> VP! 🎉
-        </div>
+        <div class="ff-winner">${winnerLine}</div>
 
-        <div class="ff-scores">
-          ${scores.map((p, idx) => `
-            <div class="ff-score-line">
-              <span>${idx + 1}. ${p.name}</span>
-              <span class="ff-score-vp">${p.score} VP</span>
-            </div>
-          `).join('')}
+        <div class="ff-scores">${scoreLines}</div>
+
+        <div class="ff-goal-zone-note">
+          Tie-break: most points, then most coins, then a shared victory.
         </div>
 
         <button onclick="document.getElementById('restartBtn').click()">Play Again</button>
@@ -1935,8 +2356,6 @@ export function renderEndScreen(container, gameState, onRestart) {
 
     <button id="restartBtn" style="display: none;" onclick=""></button>
   `;
-
-  container.innerHTML = html;
 
   container.querySelector('#restartBtn').onclick = onRestart;
 }

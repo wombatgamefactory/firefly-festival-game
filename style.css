@@ -25,8 +25,47 @@
   --player-purple: #7d3c98;
   --player-orange: #e67e22;
 
+  /* Zone accents — one hue per column so the eye can find a zone at a glance.
+     The players column stays neutral silver: the six player colours live
+     inside it and must not have to fight a seventh hue. */
+  --accent-players: #a9b6c0;   /* silver     — who owns what   */
+  --accent-action:  #e0a33c;   /* amber      — where you act   */
+  --accent-side:    #4fa87a;   /* jade       — side actions    */
+  --accent-goals:   #b07cc9;   /* violet     — goals & scoring */
+  --accent-board:   #4a90d9;   /* azure      — the water       */
+
+  /* Zone washes: each column's field, its title bar and the cards inside it */
+  --players-bg:       #1d1c1a;
+  --players-bg-title: #292725;
+  --players-bg-card:  #24221f;
+
+  /* The action column is a filled orange block — it is the one place the
+     player acts from, so it should be impossible to look past. */
+  --actions-bg:       linear-gradient(180deg, #c9762b 0%, #b0611f 45%, #914c17 100%);
+  --actions-bg-solid: #a95a1c;   /* flat stand-in where a gradient can't be used */
+  --actions-bg-title: rgba(30, 15, 4, 0.42);
+  --actions-bg-card:  rgba(28, 15, 5, 0.80);
+
+  --goals-bg:         #221b2d;
+  --goals-bg-title:   #332844;
+  --goals-bg-card:    #2e2540;
+
+  /* Deep water behind the map, sampled from the board's own water tile */
+  --water:        #006adc;
+  --water-deep:   #0b3f78;
+  --water-abyss:  #061f3c;
+
+  /* Player washes — each player's own colour, sunk into the dark field */
+  --player-red-tint:    #4a241b;
+  --player-blue-tint:   #223946;
+  --player-green-tint:  #204027;
+  --player-yellow-tint: #4a3d15;
+  --player-purple-tint: #3e2740;
+  --player-orange-tint: #543619;
+
   /* Sizing & spacing */
   --tile-size:    60px;
+  --pstat-icon:   66px;   /* player-stat icon; steps down on narrow screens */
   --tile-gap:     2px;
   --radius-sm:    4px;
   --radius-md:    8px;
@@ -189,64 +228,77 @@ select:focus {
 .gap-md { gap: var(--spacing-md); }
 .gap-lg { gap: var(--spacing-lg); }
 
-/* Game container */
+/* Game container: player details · actions · map · goals */
 .ff-game {
   display: grid;
-  grid-template-columns: 250px 1fr 250px;
-  gap: var(--spacing-lg);
-  padding: var(--spacing-lg);
+  grid-template-columns: 270px 255px minmax(0, 1fr) 280px;
+  gap: var(--spacing-md);
+  padding: var(--spacing-md);
   height: 100%;
   overflow: hidden;
 }
 
-@media (max-width: 1200px) {
+@media (max-width: 1500px) {
   .ff-game {
-    grid-template-columns: 200px 1fr 200px;
-    gap: var(--spacing-md);
-    padding: var(--spacing-md);
+    grid-template-columns: 225px 220px minmax(0, 1fr) 235px;
+    gap: var(--spacing-sm);
+    padding: var(--spacing-sm);
+  }
+
+  :root {
+    --pstat-icon: 50px;
   }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1100px) {
   .ff-game {
     grid-template-columns: 1fr;
-    gap: 0;
+    overflow-y: auto;
+  }
+
+  .ff-board-area {
+    min-height: 65vh;
   }
 }
 
-/* Board area */
+/* Board area — the map now owns the full height of the page */
 .ff-board-area {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-md);
   height: 100%;
+  min-height: 0;
   overflow: hidden;
 }
 
-/* Turn info bar */
-.ff-board-area > div:first-child {
-  flex-shrink: 0;
-}
-
+/* Open water: the frame around the map carries on the board's own blue, so the
+   map dissolves into deeper sea rather than stopping at a black edge. */
 .ff-board-svg {
   flex: 1;
   width: 100%;
   min-height: 0;
-  background: var(--bg-dark);
-  border: 2px solid var(--copper);
+  background:
+    radial-gradient(ellipse at center,
+      #0e59a2 0%,
+      var(--water-deep) 35%,
+      var(--water-abyss) 88%);
+  border: 2px solid var(--accent-board);
   border-radius: var(--radius-md);
   overflow: visible;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4), inset 0 0 30px rgba(196, 114, 58, 0.1);
+  box-shadow:
+    0 4px 16px rgba(0, 0, 0, 0.45),
+    inset 0 0 60px rgba(0, 106, 220, 0.35);
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
 }
 
-/* Board background and overlay */
+/* Board background and overlay. The shadow softens the map's hard rectangular
+   edge into the open water around it. */
 .ff-board-background {
   width: 100%;
   position: relative;
   transform-origin: top center;
+  box-shadow: 0 0 26px 10px rgba(6, 31, 60, 0.55);
   /* aspect-ratio is set inline by renderBoard */
 }
 
@@ -289,43 +341,209 @@ select:focus {
   box-shadow: 0 0 12px rgba(30, 132, 73, 0.7);
 }
 
+/* An island that is NOT a legal target for the open action but is still worth
+   a click, because the player deserves the reason (B4: pagodas may never go on
+   a start island; B1/B2: the four festival requirements). Reads as barred, not
+   as inviting — but the cursor stays a pointer so it is clearly clickable. */
+.ff-island-overlay--illegal {
+  background: rgba(140, 30, 30, 0.18) !important;
+  border: 2px dashed rgba(226, 114, 91, 0.55) !important;
+}
+
+.ff-island-overlay--illegal:hover {
+  background: rgba(140, 30, 30, 0.3) !important;
+  border-color: #e2725b !important;
+  box-shadow: 0 0 10px rgba(226, 114, 91, 0.5);
+}
+
 .ff-bridge-line {
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.4));
 }
 
-/* Left panel */
-.ff-left-panel {
+/* ---------------------------------------------------------------------------
+   Coloured columns — players (steel blue), actions (amber), goals (violet).
+   Each column carries its accent in --column-accent, so its title, border and
+   highlights all pull from one place.
+   --------------------------------------------------------------------------- */
+
+.ff-column {
+  --column-accent: var(--border-light);
+  --column-bg: var(--bg-card);
+  --column-bg-title: var(--bg-mid);
+  --column-card: var(--bg-mid);
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-md);
+  min-height: 0;
+  padding-bottom: var(--spacing-sm);
+  background: var(--column-bg);
+  border: 2px solid var(--column-accent);
+  border-radius: var(--radius-md);
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
-/* Right panel */
-.ff-right-panel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--spacing-md);
-  overflow-y: auto;
+.ff-column--players {
+  --column-accent: var(--accent-players);
+  --column-bg: var(--players-bg);
+  --column-bg-title: var(--players-bg-title);
+  --column-card: var(--players-bg-card);
 }
 
-/* Player panel */
+.ff-column--actions {
+  --column-accent: #ffd489;
+  --column-bg: var(--actions-bg);
+  --column-bg-title: var(--actions-bg-title);
+  --column-card: var(--actions-bg-card);
+}
+
+.ff-column--goals {
+  --column-accent: var(--accent-goals);
+  --column-bg: var(--goals-bg);
+  --column-bg-title: var(--goals-bg-title);
+  --column-card: var(--goals-bg-card);
+}
+
+.ff-column-title {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  margin: 0 0 var(--spacing-sm);
+  padding: var(--spacing-sm) var(--spacing-md);
+  font-size: 0.8rem;
+  letter-spacing: 0.14em;
+  text-align: center;
+  color: var(--column-accent);
+  background: var(--column-bg-title);
+  border-bottom: 2px solid var(--column-accent);
+}
+
+.ff-column-body {
+  padding: 0 var(--spacing-md);
+}
+
+/* Sub-headings inside a column pick up that column's accent */
+.ff-column-body h3 {
+  font-size: 0.85rem;
+  color: var(--column-accent);
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--column-accent);
+}
+
+/* Player panel — washed in that player's own colour, so the six players are
+   told apart by their field and not just by the name at the top */
 .ff-player-panel {
-  background: var(--bg-card);
+  background:
+    linear-gradient(160deg, var(--player-tint, var(--bg-mid)) 0%, var(--column-card) 85%);
   border: 1px solid var(--border);
+  border-left: 4px solid var(--player-accent, var(--border-light));
   border-radius: var(--radius-md);
   padding: var(--spacing-md);
+  margin-bottom: var(--spacing-sm);
   font-size: 0.9rem;
 }
 
 .ff-player-panel--active {
-  border-color: var(--copper);
-  box-shadow: 0 0 12px rgba(196, 114, 58, 0.2);
+  background: var(--player-tint, var(--bg-mid));
+  border-color: var(--player-accent, var(--accent-players));
+  box-shadow: 0 0 14px -2px var(--player-accent, transparent);
 }
 
 .ff-player-panel h4 {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
   font-size: 1rem;
   margin-bottom: var(--spacing-sm);
+}
+
+/* Player stats as icon chips: the board's own art, the count, and the word.
+   Two across / three down, so each piece of art is big enough to read as the
+   component it is rather than as a bullet point. */
+.ff-player-stats {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--spacing-xs);
+}
+
+.ff-pstat {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-areas:
+    "icon value"
+    "label label";
+  align-items: center;
+  gap: 0 var(--spacing-xs);
+  padding: var(--spacing-xs);
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.ff-pstat-icon {
+  grid-area: icon;
+  width: var(--pstat-icon);
+  height: var(--pstat-icon);
+  object-fit: contain;
+  object-position: center;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.6));
+}
+
+.ff-pstat-value {
+  grid-area: value;
+  font-family: 'Oswald', sans-serif;
+  font-size: 1.35rem;
+  font-weight: 600;
+  line-height: 1;
+  text-align: right;
+  color: var(--cream);
+}
+
+.ff-pstat-label {
+  grid-area: label;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.62rem;
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  text-align: center;
+  line-height: 1.2;
+  color: #93867a;
+}
+
+/* The score is the number that decides the game — give it the gold */
+.ff-pstat--score .ff-pstat-value {
+  color: var(--gold);
+}
+
+.ff-player-panel--active .ff-pstat-label {
+  color: var(--text);
+}
+
+.ff-player-turn-tag {
+  font-size: 0.6rem;
+  letter-spacing: 0.1em;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: var(--accent-players);
+  color: #10161b;
+}
+
+/* Sorin supply / turn counter strip at the top of the goals column */
+.ff-game-state-strip {
+  display: flex;
+  gap: var(--spacing-md);
+  justify-content: space-between;
+  padding: var(--spacing-sm) var(--spacing-md);
+  margin-bottom: var(--spacing-sm);
+  background: var(--column-card, var(--bg-mid));
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.ff-game-state-strip .ff-stat {
+  margin-bottom: 0;
+  gap: var(--spacing-xs);
 }
 
 .ff-stat {
@@ -350,6 +568,181 @@ select:focus {
    Crow's space and the Lucky Fish track.
    --------------------------------------------------------------------------- */
 
+/* ---------------------------------------------------------------------------
+   Goal Zone sections. Public goals, private goals and the Crow are three
+   different ways to score and they used to run together as one undifferentiated
+   column of cards. Each is now a banded section with its own colour and its own
+   piece of art, so "where are my private goals" is answered at a glance.
+   --------------------------------------------------------------------------- */
+
+.ff-goal-section {
+  /* Light fields, one distinct hue each — three physical card types laid out on
+     the violet mat, rather than three shades of the same dark panel. */
+  --sec-field:    #f2e6c8;   /* the section's own paper   */
+  --sec-card:     #fdf7e6;   /* a card sitting on it      */
+  --sec-edge:     #b98b2e;   /* rules and borders         */
+  --sec-ink:      #33260c;   /* headings and numbers      */
+  --sec-ink-soft: #6a5730;   /* body text and captions    */
+  position: relative;
+  margin-bottom: var(--spacing-md);
+  padding: var(--spacing-sm);
+  background: var(--sec-field);
+  border: 2px solid var(--sec-edge);
+  border-radius: var(--radius-md);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+  color: var(--sec-ink);
+}
+
+/* Public — the gold of the ingot */
+.ff-goal-section--public {
+  --sec-field:    #f4e3ae;
+  --sec-card:     #fdf6dd;
+  --sec-edge:     #b8860b;
+  --sec-ink:      #3b2a05;
+  --sec-ink-soft: #6d5716;
+}
+
+/* Private — the rust of the bronze vessel */
+.ff-goal-section--private {
+  --sec-field:    #f3d2c4;
+  --sec-card:     #fdeee7;
+  --sec-edge:     #b0503a;
+  --sec-ink:      #43180d;
+  --sec-ink-soft: #7d4231;
+}
+
+/* The Crow — the sage disc it perches on */
+.ff-goal-section--crow {
+  --sec-field:    #cfe0cd;
+  --sec-card:     #ecf5ea;
+  --sec-edge:     #4f7a55;
+  --sec-ink:      #16261a;
+  --sec-ink-soft: #3f5c44;
+}
+
+/* ---- Everything inside a section flips to dark ink on the light field ---- */
+
+.ff-goal-section .ff-goal-stack,
+.ff-goal-section .ff-private-goal,
+.ff-goal-section .ff-crow-space {
+  background: var(--sec-card);
+  border-color: var(--sec-edge);
+  color: var(--sec-ink-soft);
+}
+
+.ff-goal-section .ff-goal-stack-name,
+.ff-goal-section .ff-goal-threshold,
+.ff-goal-section .ff-crow-line {
+  color: var(--sec-ink);
+}
+
+.ff-goal-section .ff-goal-stack-text,
+.ff-goal-section .ff-goal-progress-text,
+.ff-goal-section .ff-goal-remaining,
+.ff-goal-section .ff-goal-zone-note,
+.ff-goal-section .ff-placeholder-note {
+  color: var(--sec-ink-soft);
+}
+
+.ff-goal-section .ff-goal-vp {
+  color: #9a6b06;
+}
+
+.ff-goal-section .ff-goal-progress-bar {
+  background: rgba(0, 0, 0, 0.10);
+  border-color: rgba(0, 0, 0, 0.18);
+}
+
+.ff-goal-section .ff-goal-progress-bar > span {
+  background: var(--sec-edge);
+}
+
+.ff-goal-section .ff-goal-progress-bar > span.ff-goal-progress-fill--met {
+  background: #1b8f52;
+}
+
+/* Met / not-yet badges, redrawn for a light card */
+.ff-goal-section .ff-goal-badge--met {
+  background: #1b8f52;
+  border-color: #14663a;
+  color: #f2fff7;
+}
+
+.ff-goal-section .ff-goal-badge--unmet,
+.ff-goal-section .ff-goal-badge--spent {
+  background: rgba(0, 0, 0, 0.08);
+  border-color: rgba(0, 0, 0, 0.28);
+  color: var(--sec-ink-soft);
+}
+
+.ff-goal-section .ff-goal-stack--met {
+  border-left-color: #1b8f52;
+  box-shadow: none;
+}
+
+.ff-goal-section .ff-goal-stack--claimable {
+  background: #dff5e6;
+  border-color: #1b8f52;
+}
+
+.ff-goal-section .ff-goal-stack--claimable:hover {
+  background: #c6ecd4;
+  box-shadow: 0 0 12px rgba(27, 143, 82, 0.5);
+}
+
+.ff-goal-section .ff-private-goal--met {
+  border-color: #1b8f52;
+}
+
+.ff-goal-section .ff-crow-cost {
+  color: #9d2f18;
+}
+
+.ff-goal-section-head {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  margin: 0 0 var(--spacing-xs);
+  padding-bottom: var(--spacing-xs);
+  border-bottom: 2px solid var(--sec-edge);
+}
+
+.ff-goal-section-icon {
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+  flex-shrink: 0;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
+}
+
+.ff-goal-section-title {
+  font-size: 0.82rem;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  line-height: 1.2;
+  color: var(--sec-ink);
+}
+
+.ff-goal-section-tag {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.58rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 1px 6px;
+  border-radius: 8px;
+  color: var(--sec-card);
+  background: var(--sec-edge);
+  border: 1px solid var(--sec-edge);
+}
+
+/* Cards inside a section keep that section's edge, so a card is always
+   traceable back to which kind of goal it is */
+.ff-goal-section .ff-goal-stack {
+  border-left: 3px solid var(--sec-edge);
+}
+
 .ff-goal-zone-note {
   font-size: 0.75rem;
   color: var(--text-muted);
@@ -358,7 +751,7 @@ select:focus {
 }
 
 .ff-goal-stack {
-  background: var(--bg-card);
+  background: var(--column-card, var(--bg-mid));
   border: 1px solid var(--border);
   border-left: 3px solid var(--border-light);
   border-radius: var(--radius-md);
@@ -514,7 +907,7 @@ select:focus {
 
 /* Private goal hand */
 .ff-private-goal {
-  background: var(--bg-card);
+  background: var(--column-card, var(--bg-mid));
   border: 1px dashed var(--border-light);
   border-radius: var(--radius-md);
   padding: var(--spacing-sm) var(--spacing-md);
@@ -522,14 +915,15 @@ select:focus {
   font-size: 0.8rem;
 }
 
-.ff-placeholder-note {
-  color: var(--silver);
-  font-size: 0.72rem;
+/* A private goal whose condition is currently satisfied */
+.ff-private-goal--met {
+  border-style: solid;
+  border-color: #2fd07a;
 }
 
 /* Crow board space */
 .ff-crow-space {
-  background: var(--bg-card);
+  background: var(--column-card, var(--bg-mid));
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: var(--spacing-sm) var(--spacing-md);
@@ -553,7 +947,35 @@ select:focus {
   color: #6fe7a8;
 }
 
-/* Lucky Fish track */
+/* Lucky Fish tracks — one 3/5/7 ladder PER PLAYER (R1), not one shared strip */
+.ff-fish-player-track {
+  margin-bottom: var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-xs) 2px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+}
+
+.ff-fish-player-track--active {
+  border-color: var(--copper);
+  background: rgba(196, 114, 58, 0.08);
+}
+
+.ff-fish-player-name {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--spacing-xs);
+  font-size: 0.75rem;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.ff-fish-player-state {
+  font-weight: 400;
+  font-size: 0.66rem;
+  color: var(--text-muted);
+}
+
 .ff-fish-track {
   display: flex;
   gap: var(--spacing-xs);
@@ -566,7 +988,7 @@ select:focus {
   padding: var(--spacing-xs);
   border: 1px solid var(--border-light);
   border-radius: var(--radius-sm);
-  background: var(--bg-card);
+  background: var(--column-card, var(--bg-mid));
 }
 
 .ff-fish-slot--next {
@@ -636,10 +1058,20 @@ select:focus {
   font-style: normal;
 }
 
+/* The card's printed requirement, e.g. "Have a pagoda floor on level 5" */
+.ff-claim-text {
+  flex: 1 1 100%;
+  font-size: 0.76rem;
+  color: var(--text);
+}
+
 .ff-claim-detail {
   flex: 1;
   font-size: 0.78rem;
   color: var(--text-muted);
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-sm);
 }
 
 .ff-claim-row--met .ff-claim-detail {
@@ -716,7 +1148,9 @@ select:focus {
 /* Night-festival photo, pushed right back so it reads as atmosphere, not content */
 .ff-setup__sky {
   position: fixed;
-  inset: 0;
+  /* Slight overscan so the artwork's own painted border can never reach an
+     edge, whatever the viewport aspect ratio. */
+  inset: -3%;
   background:
     radial-gradient(ellipse at 50% 0%, rgba(212, 168, 67, 0.16), transparent 62%),
     linear-gradient(180deg, rgba(22, 19, 15, 0.78) 0%, rgba(22, 19, 15, 0.93) 55%, var(--bg-dark) 100%),
@@ -788,15 +1222,18 @@ select:focus {
   height: auto;
 }
 
-.ff-setup__tagline {
-  max-width: 30rem;
-  margin: 0 0 var(--spacing-lg);
+/* The sell-sheet hook line. Given room to breathe — it does the most work
+   of any text on the page. */
+.ff-setup__hook {
+  max-width: 32rem;
+  margin: 0 0 var(--spacing-xl);
   text-align: center;
   font-family: 'Crimson Pro', serif;
-  font-size: 1.05rem;
-  line-height: 1.5;
+  font-style: italic;
+  font-size: clamp(1.15rem, 2.6vw, 1.5rem);
+  line-height: 1.4;
   color: var(--cream);
-  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8);
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.9);
 }
 
 /* --- box-back style stat strip --- */
@@ -853,8 +1290,132 @@ select:focus {
   color: var(--text-muted);
 }
 
+/* --- marketing copy below the fold (from the sell sheet) --- */
+.ff-setup__h2 {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.18em;
+  color: var(--gold);
+  text-align: center;
+  margin: 0 0 var(--spacing-md);
+}
+
+.ff-setup__about {
+  width: 100%;
+  margin-top: 44px;
+  padding-top: var(--spacing-xl);
+  border-top: 1px solid var(--border);
+  text-align: center;
+}
+
+.ff-setup__about p {
+  margin: 0 auto var(--spacing-md);
+  max-width: 34rem;
+  font-size: 1rem;
+  line-height: 1.6;
+  color: var(--text);
+}
+
+.ff-setup__pitch {
+  color: var(--cream) !important;
+  font-size: 1.05rem !important;
+}
+
+.ff-setup__pitch em { color: var(--copper-light); font-style: italic; }
+
+.ff-setup__actions-guide {
+  width: 100%;
+  margin-top: var(--spacing-xl);
+}
+
+.ff-setup__action-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: var(--spacing-md);
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ff-setup__action-grid li {
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  grid-template-rows: auto auto;
+  column-gap: var(--spacing-md);
+  align-items: center;
+  background: rgba(30, 26, 20, 0.72);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--spacing-md);
+}
+
+/* The action art sits on a light background, so frame it as a deliberate
+   tile rather than letting a white square float on the dark card. */
+.ff-setup__action-grid img {
+  grid-row: 1 / span 2;
+  width: 44px;
+  height: 44px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-light);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.ff-setup__action-grid h3 {
+  margin: 0;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.9rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--cream);
+}
+
+.ff-setup__action-grid p {
+  margin: 2px 0 0;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.ff-setup__features {
+  width: 100%;
+  list-style: none;
+  margin: var(--spacing-xl) 0 0;
+  padding: 0;
+  display: grid;
+  gap: var(--spacing-sm);
+}
+
+.ff-setup__features li {
+  position: relative;
+  padding-left: 26px;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+/* Firefly bullet */
+.ff-setup__features li::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 0.62em;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--gold);
+  box-shadow: 0 0 7px 1px rgba(212, 168, 67, 0.7);
+}
+
+.ff-setup__features strong { color: var(--cream); font-weight: 600; }
+
 .ff-setup__credit {
   margin: var(--spacing-xl) 0 0;
+  padding-top: var(--spacing-xl);
+  border-top: 1px solid var(--border);
+  width: 100%;
   font-family: 'Oswald', sans-serif;
   font-size: 0.72rem;
   text-transform: uppercase;
@@ -872,9 +1433,29 @@ select:focus {
 .ff-setup__section:last-of-type { margin-bottom: var(--spacing-lg); }
 
 @media (max-width: 560px) {
-  .ff-setup__facts { gap: var(--spacing-lg); }
+  .ff-setup__facts { gap: var(--spacing-md); flex-wrap: wrap; }
   .ff-setup__panel { padding: var(--spacing-lg) var(--spacing-md); }
-  .ff-setup__tagline { font-size: 0.95rem; }
+  .ff-setup__action-grid { grid-template-columns: 1fr; }
+
+  /* Label + toggles on one line, colour dots on their own line beneath —
+     all three side by side overflows below ~560px. */
+  .ff-setup__player-row {
+    flex-wrap: wrap;
+    row-gap: var(--spacing-sm);
+  }
+
+  .ff-setup__toggle-group { flex: 1 1 auto; }
+
+  .ff-setup__color-picker {
+    flex: 1 0 100%;
+    margin-left: 0;
+    justify-content: center;
+  }
+
+  .ff-setup__toggle-btn {
+    padding: var(--spacing-sm) var(--spacing-sm);
+    font-size: 0.78rem;
+  }
 }
 
 .ff-setup__label {
@@ -906,23 +1487,34 @@ select:focus {
 }
 
 .ff-setup__player-row {
-  background: var(--bg-card);
+  background: rgba(33, 29, 22, 0.75);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: var(--spacing-md);
-  margin-bottom: var(--spacing-md);
+  margin-bottom: var(--spacing-sm);
   display: flex;
   align-items: center;
-  gap: var(--spacing-lg);
+  gap: var(--spacing-md);
+  transition: border-color 0.2s ease;
 }
+
+.ff-setup__player-row:hover { border-color: var(--border-light); }
 
 .ff-setup__player-label {
   font-family: 'Oswald', sans-serif;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  min-width: 80px;
+  font-size: 0.85rem;
+  min-width: 68px;
+  white-space: nowrap;
   color: var(--cream);
+}
+
+.ff-setup__color-picker {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
 }
 
 .ff-setup__toggle-group {
@@ -944,6 +1536,7 @@ select:focus {
   font-size: 0.85rem;
   text-transform: uppercase;
   letter-spacing: 0.05em;
+  white-space: nowrap;   /* "Easy Bot" must never wrap to two lines */
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: all 0.2s ease;
@@ -1071,19 +1664,115 @@ select:focus {
 
 .ff-score-line {
   display: flex;
+  align-items: baseline;
   justify-content: space-between;
+  gap: var(--spacing-md);
   padding: var(--spacing-sm) 0;
   border-bottom: 1px solid var(--border);
   font-size: 0.95rem;
+  text-align: left;
 }
 
 .ff-score-line:last-child {
   border-bottom: none;
 }
 
+.ff-score-name {
+  flex: 0 0 auto;
+  font-weight: 600;
+}
+
+/* The end-game arithmetic: chain length, chain bonus, +15 flag, Crow penalty */
+.ff-score-detail {
+  flex: 1 1 auto;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.ff-end-detail--bonus {
+  color: var(--gold);
+}
+
+.ff-end-detail--penalty {
+  color: #e2725b;
+}
+
 .ff-score-vp {
+  flex: 0 0 auto;
   color: var(--gold);
   font-weight: 600;
+}
+
+/* ---------------------------------------------------------------------------
+   Action column — "Choose an action". A vertical strip between the player
+   details and the map, split into the turn's two slots: one main action
+   (amber) and one side action (jade).
+   --------------------------------------------------------------------------- */
+
+/* No bottom padding: the Undo / End Turn row sticks flush to the foot */
+.ff-action-column {
+  padding-bottom: 0;
+}
+
+.ff-action-column > *:not(.ff-column-title):not(.ff-turn-controls) {
+  margin-left: var(--spacing-sm);
+  margin-right: var(--spacing-sm);
+}
+
+/* The side-action panels vary a lot in height — the Lucky Fish panel now
+   carries one 3/5/7 ladder PER PLAYER (R1), so at 6 players it is several
+   times the height it was at 2. Let the panel take the slack and scroll
+   inside itself rather than pushing its own buttons off the bottom of the
+   column, which would make the action unreachable. */
+.ff-action-column #actionPanel {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* Whose turn it is, right above the buttons they would press */
+.ff-turn-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  margin-bottom: var(--spacing-sm);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.85rem;
+  background: var(--column-card, var(--bg-mid));
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--text-muted);
+  border-radius: var(--radius-sm);
+}
+
+.ff-turn-banner--you {
+  border-left-color: var(--accent-action);
+}
+
+.ff-turn-banner-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.5);
+  flex-shrink: 0;
+}
+
+.ff-turn-banner-name {
+  color: var(--cream);
+  font-weight: 600;
+}
+
+.ff-turn-banner-who {
+  margin-left: auto;
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.ff-turn-banner--you .ff-turn-banner-who {
+  color: var(--accent-action);
 }
 
 /* Action Menu */
@@ -1091,48 +1780,102 @@ select:focus {
   flex-shrink: 0;
 }
 
-.ff-action-buttons {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
-  gap: var(--spacing-sm);
+.ff-action-group {
+  --group-accent: #ffd489;
+  --group-tint:   rgba(255, 232, 199, 0.14);
+  --group-edge:   rgba(255, 232, 199, 0.38);
   padding: var(--spacing-sm);
-  background: var(--bg-card);
-  border: 1px solid var(--border);
+  margin-bottom: var(--spacing-sm);
+  background: var(--group-tint);
+  border: 1px solid var(--group-edge);
   border-radius: var(--radius-md);
 }
 
-.ff-action-button {
+/* Side actions stay a shade cooler and quieter than the main action, but on the
+   orange field the difference is weight, not a second hue fighting the first. */
+.ff-action-group--side {
+  --group-accent: #cdefdb;
+  --group-tint:   rgba(40, 18, 4, 0.20);
+  --group-edge:   rgba(255, 232, 199, 0.26);
+}
+
+.ff-action-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  margin-bottom: var(--spacing-xs);
+}
+
+.ff-action-group-title {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--group-accent);
+}
+
+.ff-action-group-state {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: rgba(255, 240, 218, 0.75);
+}
+
+.ff-action-group-state--used {
+  text-decoration: line-through;
+}
+
+.ff-action-buttons {
   display: flex;
   flex-direction: column;
+  gap: var(--spacing-xs);
+}
+
+.ff-action-button {
+  position: relative;
+  display: flex;
+  flex-direction: row;
   align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: var(--spacing-sm);
-  background: var(--bg-mid);
-  border: 2px solid var(--border-light);
-  border-radius: var(--radius-md);
+  justify-content: flex-start;
+  gap: var(--spacing-sm);
+  padding: 4px var(--spacing-sm);
+  background: var(--column-card, var(--bg-mid));
+  border: 1px solid var(--border-light);
+  border-left: 4px solid var(--group-accent);
+  border-radius: var(--radius-sm);
   color: var(--cream);
   cursor: pointer;
-  transition: all 0.2s ease;
-  height: 100px;
+  transition: all 0.15s ease;
+  min-height: 44px;
   width: 100%;
 }
 
 .ff-action-button:hover:not(:disabled) {
-  background: var(--copper);
-  border-color: var(--copper-light);
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(196, 114, 58, 0.3);
+  background: var(--group-accent);
+  border-color: var(--group-accent);
+  color: #16130f;
+  transform: translateX(3px);
+  box-shadow: none;
+}
+
+.ff-action-button--active {
+  background: var(--group-accent);
+  border-color: var(--group-accent);
+  color: #16130f;
 }
 
 .ff-action-button:active:not(:disabled) {
-  transform: translateY(0);
+  transform: translateX(1px);
 }
 
 .ff-action-button:disabled,
 .ff-action-button.disabled {
-  background: var(--bg-light);
+  background: transparent;
   border-color: var(--border);
+  border-left-color: var(--border);
   color: var(--text-muted);
   opacity: 0.4;
   filter: grayscale(1);
@@ -1142,26 +1885,190 @@ select:focus {
 }
 
 .ff-action-button.disabled:hover {
-  background: var(--bg-light);
+  background: transparent;
   border-color: var(--border);
   transform: none;
   box-shadow: none;
 }
 
-/* End Turn row — separated from the 8 action buttons */
+/* End Turn / Undo row — not among the 8 actions, so it sits at the foot of
+   the column, under whatever panel is open */
 .ff-turn-controls {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
   display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--spacing-md);
-  margin-top: var(--spacing-sm);
-  padding-top: var(--spacing-sm);
-  border-top: 1px solid var(--border);
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--spacing-xs);
+  margin-top: auto;
+  padding: var(--spacing-sm);
+  background: var(--actions-bg-solid);
+  border-top: 1px solid rgba(255, 232, 199, 0.35);
+}
+
+.ff-turn-controls-buttons {
+  display: flex;
+  gap: var(--spacing-xs);
+}
+
+.ff-turn-controls-buttons > button {
+  flex: 1;
 }
 
 .ff-turn-controls-hint {
+  font-size: 0.75rem;
+  text-align: center;
+  color: rgba(255, 240, 218, 0.85);
+}
+
+.ff-undo-button {
+  font-family: 'Oswald', sans-serif;
   font-size: 0.8rem;
-  color: var(--text-muted);
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: var(--spacing-sm) var(--spacing-md);
+  background: var(--column-card, var(--bg-mid));
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.ff-undo-button:hover {
+  background: var(--bg-light);
+  border-color: var(--silver);
+  color: var(--cream);
+  transform: none;
+  box-shadow: none;
+}
+
+/* ---------------------------------------------------------------------------
+   Lucky Fish price list — sits under the Lucky Fish button, on the orange.
+   Three pips per player, marked with the coin cost of that fish (3 / 5 / 7);
+   a pip fills with the player's colour once they have spent it.
+   --------------------------------------------------------------------------- */
+
+.ff-fish-strip {
+  margin-top: var(--spacing-sm);
+  padding: var(--spacing-xs) 0 0;
+  border-top: 1px dashed rgba(255, 232, 199, 0.30);
+}
+
+.ff-fish-strip-head {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  margin-bottom: 2px;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.6rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(255, 240, 218, 0.8);
+}
+
+.ff-fish-strip-icon {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+}
+
+.ff-fish-row {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  padding: 1px 2px;
+  border-radius: var(--radius-sm);
+  font-size: 0.72rem;
+}
+
+.ff-fish-row--active {
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.ff-fish-row-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: rgba(255, 240, 218, 0.92);
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+}
+
+.ff-fish-row-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 1px solid rgba(0, 0, 0, 0.5);
+}
+
+.ff-fish-row-pips {
+  display: flex;
+  gap: 3px;
+}
+
+.ff-fish-pip {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.6rem;
+  font-weight: 600;
+  color: rgba(255, 240, 218, 0.85);
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid rgba(255, 232, 199, 0.35);
+}
+
+.ff-fish-pip--next {
+  border-color: #ffd489;
+  box-shadow: 0 0 6px rgba(255, 212, 137, 0.65);
+  color: #ffe9c4;
+}
+
+.ff-fish-pip--spent {
+  color: rgba(255, 255, 255, 0.92);
+  border-color: rgba(0, 0, 0, 0.45);
+}
+
+.ff-fish-row-supply {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.7rem;
+  color: rgba(255, 240, 218, 0.9);
+}
+
+.ff-fish-row-icon {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+}
+
+/* The running instruction for whichever action mode is open */
+.ff-action-mode-info {
+  padding: var(--spacing-sm);
+  margin-bottom: var(--spacing-sm);
+  font-size: 0.8rem;
+  line-height: 1.4;
+  font-weight: 600;
+  color: var(--cream);
+  background: rgba(224, 163, 60, 0.12);
+  border: 1px solid var(--accent-action);
+  border-radius: var(--radius-sm);
 }
 
 .ff-end-turn-button {
@@ -1170,17 +2077,20 @@ select:focus {
   font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  padding: var(--spacing-sm) var(--spacing-lg);
-  background: var(--bg-mid);
-  border: 2px solid var(--copper);
+  padding: var(--spacing-sm) var(--spacing-md);
+  background: var(--column-card, var(--bg-mid));
+  border: 2px solid var(--accent-action);
   border-radius: var(--radius-md);
   color: var(--cream);
   cursor: pointer;
 }
 
 .ff-end-turn-button:hover:not(:disabled):not(.disabled) {
-  background: var(--copper);
-  border-color: var(--copper-light);
+  background: var(--accent-action);
+  border-color: var(--accent-action);
+  color: #16130f;
+  transform: none;
+  box-shadow: none;
 }
 
 .ff-end-turn-button:disabled,
@@ -1319,6 +2229,40 @@ select:focus {
   cursor: not-allowed;
 }
 
+/* The panels live in the narrow action column now, so they stack rather than
+   spreading across a wide row. */
+.ff-action-column .ff-action-panel {
+  background: var(--column-card, var(--bg-card));
+  border-color: var(--accent-action);
+  padding: var(--spacing-sm);
+}
+
+.ff-action-column .ff-action-panel-title {
+  color: var(--accent-action);
+}
+
+.ff-action-column .ff-action-panel-header {
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ff-action-column .ff-claim-row,
+.ff-action-column .ff-claim-buttons,
+.ff-action-column .ff-action-panel-buttons {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--spacing-xs);
+}
+
+.ff-action-column .ff-claim-name {
+  min-width: 0;
+}
+
+.ff-action-column .ff-panel-button {
+  padding: var(--spacing-xs) var(--spacing-sm);
+  text-align: center;
+}
+
 /* Toll / status badges drawn on islands during Move 3 */
 .ff-move-badge {
   position: absolute;
@@ -1378,56 +2322,20 @@ select:focus {
   pointer-events: none;
 }
 
-/* Current turn status block (left panel) */
-.ff-turn-status {
-  background: var(--bg-card);
-  border: 1px solid var(--copper);
-  border-radius: var(--radius-md);
-  padding: var(--spacing-md);
-  margin-bottom: var(--spacing-md);
-}
-
-.ff-turn-status-title {
-  font-size: 0.9rem;
-  margin-bottom: var(--spacing-xs);
-}
-
-.ff-turn-status-player {
-  font-family: 'Oswald', sans-serif;
-  font-size: 1rem;
-  font-weight: 600;
-  margin-bottom: var(--spacing-sm);
-}
-
-.ff-turn-flag {
-  font-weight: 600;
-  font-size: 0.8rem;
-}
-
-.ff-turn-flag--available {
-  color: var(--gold);
-}
-
-.ff-turn-flag--used {
-  color: var(--text-muted);
-  text-decoration: line-through;
-}
-
 .ff-action-icon {
-  width: 50px;
-  height: 50px;
+  width: 34px;
+  height: 34px;
   object-fit: contain;
   flex-shrink: 0;
 }
 
 .ff-action-label {
   font-family: 'Oswald', sans-serif;
-  font-size: 0.7rem;
+  font-size: 0.78rem;
   font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  text-align: center;
-  word-break: break-word;
+  text-align: left;
   line-height: 1.1;
 }
 

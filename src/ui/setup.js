@@ -27,15 +27,13 @@ export function renderSetupScreen(container, onGameStart) {
           <img src="images/splash_hero.jpg" alt="Firefly Festival — lantern-lit islands joined by wooden bridges at sunset" />
         </figure>
 
-        <p class="ff-setup__tagline">
-          Build bridges between the islands, raise pagodas, and call the festival
-          before your rivals do.
-        </p>
+        <p class="ff-setup__hook">Every tower is a promise your bridges must keep.</p>
 
         <ul class="ff-setup__facts">
           <li><strong>2&ndash;6</strong><span>Players</span></li>
-          <li><strong>~60</strong><span>Minutes</span></li>
-          <li><strong>Ages 10+</strong><span>Gateway+</span></li>
+          <li><strong>45&ndash;60</strong><span>Minutes</span></li>
+          <li><strong>2.5</strong><span>Weight</span></li>
+          <li><strong>10+</strong><span>Age</span></li>
         </ul>
 
         <div class="ff-setup__panel">
@@ -57,6 +55,56 @@ export function renderSetupScreen(container, onGameStart) {
             <p class="ff-setup__hint">Set every player to a bot to watch a demo game.</p>
           </div>
         </div>
+
+        <section class="ff-setup__about">
+          <h2 class="ff-setup__h2">About the Game</h2>
+          <p>
+            A route-building game with a third dimension: bridges spread your network
+            outward, pagodas push your skyline upward &mdash; and neither can grow
+            without the other.
+          </p>
+          <p>
+            Festivals reward foresight. Read your rivals, anticipate where scoring will
+            erupt, and arrive before the fireworks do.
+          </p>
+          <p class="ff-setup__pitch">
+            Born from the classic Japanese bridge puzzle &mdash; like
+            <em>Ticket to Ride</em> meets <em>Through the Desert</em>.
+          </p>
+        </section>
+
+        <section class="ff-setup__actions-guide">
+          <h2 class="ff-setup__h2">Each Turn, Choose One</h2>
+          <ul class="ff-setup__action-grid">
+            <li>
+              <img src="images/action_bridge.png" alt="" />
+              <h3>Build a Bridge</h3>
+              <p>Networks are shared: rivals&rsquo; bridges extend your reach, and yours extend theirs.</p>
+            </li>
+            <li>
+              <img src="images/action_build_pagoda.png" alt="" />
+              <h3>Build a Pagoda</h3>
+              <p>Raise towers to develop your islands. Taller pagodas demand more bridges.</p>
+            </li>
+            <li>
+              <img src="images/action_move_3.png" alt="" />
+              <h3>Move Workers</h3>
+              <p>Spread across the archipelago; be there when the fireworks go up. Timing is key.</p>
+            </li>
+            <li>
+              <img src="images/action_festival.png" alt="" />
+              <h3>Call a Festival</h3>
+              <p>Score for pieces on the island &mdash; then again for every neighbour your fireworks reach.</p>
+            </li>
+          </ul>
+        </section>
+
+        <ul class="ff-setup__features">
+          <li><strong>Strong table presence.</strong> Pagodas and bridges grow the board into a three-dimensional archipelago.</li>
+          <li><strong>One action per turn.</strong> Lightning-fast turns with little downtime.</li>
+          <li><strong>Friendly rivalry.</strong> You compete through position and timing &mdash; no attacks, no take-that.</li>
+          <li><strong>Different every game.</strong> Variable goals and a randomised archipelago reshape the puzzle each time.</li>
+        </ul>
 
         <p class="ff-setup__credit">A game by Dean Morris &middot; Wombat Game Factory</p>
       </div>

@@ -8,10 +8,13 @@ import {
   PLAYER_COLORS,
   STARTING_RESOURCES,
   BOARD_FOR_PLAYER_COUNT,
+  SORIN_BY_PLAYER_COUNT,
   GAME_PHASES,
   MAIN_ACTIONS,
   SIDE_ACTIONS,
   ISLAND_SIZES,
+  LUCKY_FISH_COSTS,
+  MAX_BRIDGES_PER_CONNECTION,
   CROW,
   FESTIVAL,
   createPublicGoalStacks,
@@ -31,18 +34,28 @@ import { checkGoalCondition } from './goal-conditions.js';
  * survives the undo system's JSON.parse(JSON.stringify(...)) round-trip, and
  * every flag is cleared by endTurn() whether or not the UI honoured it.
  *
- *   pendingFreePagoda      boolean  'pagoda1' reward tile — the player may run
- *                                   one extra buildPagoda() at no floor cost.
- *   pendingMove3           boolean  'move3' reward tile — the player may run one
- *                                   extra move3() without spending a main action.
- *   pendingRecruit         number   'recruit2' reward tile — this many workers to
- *                                   place from the personal supply (0 = none).
- *   pendingLuckyFishAction string   spendLuckyFish() has been paid for; this is
- *                          |null    the MAIN_ACTIONS value the player must now
- *                                   perform as their extra main action.
+ *   pendingStartIslandRecruit  number  workers owed that must be placed on one of
+ *                                      the two START islands (0 = none). Set by
+ *                                      the Crow's 'recruit2' bonus, a private
+ *                                      goal's 'worker' reward and a `recruit`
+ *                                      pagoda tile reward. R7.
+ *   pendingBridgeRecruit       object  workers owed by a `W` water bonus, which
+ *                              |null   must go on one of the two islands the new
+ *                                      bridge connects (R7):
+ *                                        { count, islands: [fromId, toId] }
+ *                                      `count` accumulates if one bridge collects
+ *                                      two `W` tiles. null when nothing is owed.
+ *   pendingLuckyFishAction     string  spendLuckyFish() has been paid for; this is
+ *                              |null   the MAIN_ACTIONS value the player must now
+ *                                      perform as their extra main action.
  *
  * A flag is a permission, not a completed effect: nothing is scored or moved
  * until the UI calls back into the engine.
+ *
+ * R4 deleted the public-goal reward tiles outright, and with them the
+ * `pendingFreePagoda` and `pendingMove3` entitlements. `pendingRecruit` was
+ * renamed to `pendingStartIslandRecruit` so no call site can silently keep the
+ * old "place on any island you occupy" behaviour.
  */
 
 /**
@@ -132,6 +145,11 @@ export function createGame(playerConfigs, boardConfig = null) {
         size: assignment.size || null,
         vp: assignment.vp,
         image: assignment.image,
+        // R8: the pagoda reward is printed on the tile art, so it has to travel
+        // with the tile. `?? null` because starter islands carry no reward and
+        // JSON.stringify would drop an `undefined` key on the first undo
+        // snapshot, leaving buildPagoda() reading a field that vanished.
+        reward: assignment.reward ?? null,
       },
       pagoda: {
         floors: [],      // Array of { playerId }
@@ -154,6 +172,10 @@ export function createGame(playerConfigs, boardConfig = null) {
     aiDifficulty: config.aiDifficulty || 'easy',
     coins: STARTING_RESOURCES.coins,
     fish: STARTING_RESOURCES.fish,
+    // R1: the Lucky Fish price track is PER PLAYER. This counts how many of this
+    // player's own fish are currently in the Palace, and indexes
+    // LUCKY_FISH_COSTS (3/5/7). Reset to 0 for everyone present at a festival.
+    fishPlaced: 0,
     score: 0,
     pagodaFloorsRemaining: STARTING_RESOURCES.pagodaFloors,
     workersInPersonalSupply: STARTING_RESOURCES.workersInSupply,
@@ -190,20 +212,18 @@ export function createGame(playerConfigs, boardConfig = null) {
       selectedAction: null,
       pendingBridgeSelection: null,   // { from, to } for multi-step bridge placement
       // Pending-action flags — see the comment block above createGame()
-      pendingFreePagoda: false,       // set by the 'pagoda1' goal reward tile
-      pendingMove3: false,            // set by the 'move3' goal reward tile
-      pendingRecruit: 0,              // set by the 'recruit2' goal reward tile
+      pendingStartIslandRecruit: 0,   // R7 — workers owed, must go to a start island
+      pendingBridgeRecruit: null,     // R7 — { count, islands: [fromId, toId] } or null
       pendingLuckyFishAction: null,   // set by spendLuckyFish()
     },
     publicGoalStacks,
     availablePrivateGoals: remainingPrivateGoals,  // draw deck for `PG` water tiles
     crowHolder: null,                 // playerId or null
-    crowPenaltyPaid: [],              // playerIds who paid the -4 VP penalty (array, not Set: must survive JSON round-trip for undo)
-    sorinSupply: boardConfig.sorinCount,
-    luckyFishTrack: [null, null, null],  // spaces filled with playerIds (or null)
+    // B5: the Sorin supply scales with the PLAYER COUNT (§3.13), not with the
+    // board — the board configs deliberately carry no `sorinCount`.
+    sorinSupply: SORIN_BY_PLAYER_COUNT[playerCount] ?? SORIN_BY_PLAYER_COUNT[2],
     turnCount: 0,
-    endGameTriggered: false,          // an end condition has fired; finish the round
-    endGameTriggeredBy: null,         // playerIndex whose turn it was when it fired
+    endGameTriggered: false,          // an end condition has fired; this turn is the last
     gameOver: false,
     gameOverReason: null,             // 'sorin' | 'pagoda' | 'goals'
     finalScoresApplied: false,        // guards calculateFinalScores against running twice
@@ -229,6 +249,16 @@ export function buildBridge(gameState, connectionId, workerMovements = [], cells
 
   if (!connection) {
     throw new Error('Invalid connection ID');
+  }
+
+  // B10 (§5.1): an island pair may carry at most 3 bridges. Checked before the
+  // geometry, because a bridge with no `cells` recorded (bots, scripted play,
+  // test fixtures) leaves lanes looking free and would otherwise slip past.
+  const bridgesHere = gameState.bridges.filter(b => b.connectionId === connectionId).length;
+  if (bridgesHere >= MAX_BRIDGES_PER_CONNECTION) {
+    throw new Error(
+      `${connectionId} already carries the maximum of ${MAX_BRIDGES_PER_CONNECTION} bridges`
+    );
   }
 
   // No cells supplied (bots, scripted play): work out the geometry here rather
@@ -293,7 +323,7 @@ export function buildBridge(gameState, connectionId, workerMovements = [], cells
     for (const cell of cells) {
       const bonus = getWaterBonus(gameState.board, cell.x, cell.y);
       if (bonus) {
-        collectWaterBonus(gameState, player, bonus, connection.to);
+        collectWaterBonus(gameState, player, bonus, connection);
         bonusesCollected++;
       }
     }
@@ -361,6 +391,13 @@ export function buildPagoda(gameState, islandId) {
     throw new Error('Invalid island ID');
   }
 
+  // B4 (§5.2): pagodas may never be built on a start island. The starters are
+  // the two shared corners everyone begins on; a pagoda there would be scored by
+  // a festival that can never be held.
+  if (island.isStarter || islandState.isStarter) {
+    throw new Error('Cannot build a pagoda on a start island');
+  }
+
   // Validate: player has worker on the island
   const workerCount = islandState.workers[player.id] || 0;
   if (workerCount === 0) {
@@ -389,9 +426,11 @@ export function buildPagoda(gameState, islandId) {
   islandState.pagoda.floors.push({ playerId: player.id });
   player.pagodaFloorsRemaining--;
 
-  // Gain coins based on island size
-  const coinReward = islandState.tile.size === 'small' ? 1 : islandState.tile.size === 'medium' ? 2 : 3;
-  player.coins += coinReward;
+  // R8: the reward for adding a floor is PRINTED ON THE TILE, not derived from
+  // the island's size — two small islands can pay differently. `tile.reward` is
+  // copied through by assignIslandTiles()/createGame(); a tile without one (an
+  // old save, a hand-built test fixture) simply pays nothing.
+  awardPagodaTileReward(gameState, player, islandState.tile.reward, islandId);
 
   gameState.turnState.mainActionDone = true;
 
@@ -399,6 +438,52 @@ export function buildPagoda(gameState, islandId) {
   // trigger is attributed to the player who placed it, not to whoever is on turn
   // by the time the UI next calls checkEndGame().
   checkEndGame(gameState);
+}
+
+/**
+ * Pay out an island tile's printed pagoda reward (R8)
+ * Shapes, all plain JSON:
+ *   { type: 'coins',       amount: n }  n coins, immediately
+ *   { type: 'recruit',     amount: n }  n workers straight onto THIS island —
+ *                                       see the worker-cap note below
+ *   { type: 'privateGoal', amount: n }  draw n private goal cards, from the same
+ *                                       undealt deck the `PG` water tiles use
+ * An empty deck is a no-op, not an error: running out of cards is a legal state.
+ *
+ * WORKER CAP (Dean, 26 July 2026): "when you get 2 extra workers as an island
+ * reward, they go onto the island - even if there is technically no more room."
+ * So this placement IGNORES the island's worker cap, and the resulting over-cap
+ * island is a legal state that simply persists until those workers walk off.
+ * Nothing evicts them at end of turn — §5.3's "the limit must be respected at
+ * the end of your turn" is read as governing MOVEMENT, not this reward. Other
+ * players still cannot END a movement on an island at or over its cap, which
+ * falls out of the existing check in validateWorkerPath() for free.
+ *
+ * Note this is the one recruit with no choice attached: the destination is the
+ * island you just built on, so unlike the Crow / private-goal / water-reward
+ * recruits it needs no pending flag and no prompt — the engine places it here.
+ * It is still drawn from the personal supply, so a short supply places fewer.
+ */
+function awardPagodaTileReward(gameState, player, reward, islandId) {
+  if (!reward || !reward.type) return;
+
+  const amount = reward.amount || 0;
+
+  if (reward.type === 'coins') {
+    player.coins += amount;
+  } else if (reward.type === 'recruit') {
+    const placed = Math.max(0, Math.min(amount, player.workersInPersonalSupply));
+    if (placed > 0) {
+      const island = gameState.islands[islandId];
+      island.workers[player.id] = (island.workers[player.id] || 0) + placed;
+      player.workersInPersonalSupply -= placed;
+    }
+  } else if (reward.type === 'privateGoal') {
+    for (let i = 0; i < amount; i++) {
+      if (!gameState.availablePrivateGoals || gameState.availablePrivateGoals.length === 0) break;
+      player.privateGoals.push(gameState.availablePrivateGoals.shift());
+    }
+  }
 }
 
 /**
@@ -438,6 +523,32 @@ export function holdFestival(gameState, islandId) {
   const playerWorkers = islandState.workers[player.id] || 0;
   if (playerWorkers === 0) {
     throw new Error('Must have a worker on the island to hold a festival');
+  }
+
+  // B1 / R9 (§5.4 req. 1): the pagoda must already be at least as tall as the
+  // MINIMUM PRINTED ON THE TILE — Small 1, Medium 3, Large 5. A festival is the
+  // pay-off for having actually built something here; a bare island cannot host
+  // one.
+  const pagodaHeight = islandState.pagoda.floors.length;
+  const sizeInfo = islandState.tile && islandState.tile.size ? ISLAND_SIZES[islandState.tile.size] : null;
+  const minHeight = sizeInfo && typeof sizeInfo.minFestivalHeight === 'number'
+    ? sizeInfo.minFestivalHeight
+    : 0;
+  if (pagodaHeight < minHeight) {
+    throw new Error(
+      `Pagoda is ${pagodaHeight} floor(s); this ${islandState.tile.size} island needs a minimum height of ${minHeight}`
+    );
+  }
+
+  // B2 (§5.4 req. 2): the island must be served by at least as many BRIDGES as
+  // the pagoda is tall. Distinct bridges, not bridge segments/cells, and every
+  // owner counts — the requirement is that the island is well connected, not
+  // that the caller built the connections.
+  const bridgeCount = getBridgesOnIsland(gameState, islandId).length;
+  if (bridgeCount < pagodaHeight) {
+    throw new Error(
+      `Pagoda is ${pagodaHeight} floor(s) but only ${bridgeCount} bridge(s) touch this island — it needs at least ${pagodaHeight}`
+    );
   }
 
   // Validate: player has majority (ties OK)
@@ -499,29 +610,22 @@ export function holdFestival(gameState, islandId) {
     gameState.sorinSupply--;
   }
 
-  // 2. Replenish fish to 3 for players with workers on the island
+  // 2. Every player with a worker on the island takes their fish back out of the
+  //    Palace. R1: the price track is per player, so getting the fish back also
+  //    resets that player's price to the first step (3 coins) — `fishPlaced` is
+  //    both "how many of my fish are in the Palace" and the index into
+  //    LUCKY_FISH_COSTS, so one field does both jobs.
   const callerFishBefore = player.fish;
   for (const pidx in islandState.workers) {
     const count = islandState.workers[pidx] || 0;
     if (count > 0) {
-      gameState.players[parseInt(pidx)].fish = STARTING_RESOURCES.fish;
+      const attendee = gameState.players[parseInt(pidx)];
+      attendee.fish = STARTING_RESOURCES.fish;
+      attendee.fishPlaced = 0;
     }
   }
 
-  // 3. Reset Lucky Fish track for players who had workers on this island
-  for (const pidx in islandState.workers) {
-    const count = islandState.workers[pidx] || 0;
-    if (count > 0) {
-      // Clear this player's fish from the track
-      for (let i = 0; i < gameState.luckyFishTrack.length; i++) {
-        if (gameState.luckyFishTrack[i] === parseInt(pidx)) {
-          gameState.luckyFishTrack[i] = null;
-        }
-      }
-    }
-  }
-
-  // 4. Record the event flags several private goal cards are judged on.
+  // 3. Record the event flags several private goal cards are judged on.
   // These describe the MOMENT of the festival, which the board state no longer
   // shows once the turn is over - see the comment block above createGame().
   // Only the caller earns them, and once set they are never cleared.
@@ -585,6 +689,17 @@ export function holdFestival(gameState, islandId) {
 /**
  * Move up to 3 workers
  * movements = [{ workerId, path: [islandId, islandId, ...] }, ...]
+ *
+ * WHAT ONE MOVEMENT IS (R3, §7.2)
+ * -------------------------------
+ * A movement is EITHER
+ *   (a) a run along the MOVER'S OWN bridges, of any length, costing nothing; or
+ *   (b) a single hop, exactly two islands, across ONE bridge owned by someone
+ *       else, costing 1 coin paid to that bridge's owner.
+ * Nothing else. A route that mixes the two decomposes STRICTLY into separate
+ * movements - own-run, rival hop, own-run is three movements, not one - and
+ * submitting it as a single movement is rejected rather than silently split,
+ * because the split changes how many of the three movements the turn has left.
  *
  * The batch is atomic: EVERY movement is validated first, against a scratch copy
  * of the worker counts so that movements later in the batch see the effect of
@@ -663,11 +778,34 @@ export function move3(gameState, movements = []) {
 }
 
 /**
+ * THE ONE SIDE ACTION OF THE TURN
+ *
+ * §7: a turn is one main action plus AT MOST ONE side action - complete a goal
+ * (public or private, §7.1), take the Crow (§7.3) or spend a Lucky Fish (§7.4).
+ * The fish IS the side action, not a free extra on top of one.
+ *
+ * getValidActions() gates on this, but every one of these four entry points used
+ * to SET turnState.sideActionDone without ever CHECKING it, so a bot or a
+ * scripted play that called the engine directly could claim two goals or spend
+ * three fish in one turn. The engine now enforces its own rule.
+ */
+function requireSideAction(gameState, what) {
+  if (gameState.turnState && gameState.turnState.sideActionDone) {
+    throw new Error(`Side action already used this turn (cannot also ${what})`);
+  }
+}
+
+/**
  * Complete a public goal
+ * R4: the reward is the VP printed on the card and nothing else. Public goal
+ * reward tiles are not a rule and the engine ignores a `rewardTile` key even if
+ * one somehow reappears on a stack.
  */
 export function completePublicGoal(gameState, stackIndex) {
   const player = gameState.players[gameState.currentPlayerIndex];
   const stack = gameState.publicGoalStacks[stackIndex];
+
+  requireSideAction(gameState, 'complete a public goal');
 
   if (!stack || stack.cards.length === 0) {
     throw new Error('No cards in this goal stack');
@@ -681,25 +819,6 @@ export function completePublicGoal(gameState, stackIndex) {
   }
 
   player.score += card.vp;
-
-  // Apply reward tile. Rewards that need a choice from the player are recorded
-  // as pending-action flags for the UI to consume - see the comment block above
-  // createGame(). endTurn() clears them whether or not the UI honoured them.
-  if (stack.rewardTile === 'move3') {
-    // Bonus Move 3 action: the engine cannot pick the workers or the paths.
-    gameState.turnState.pendingMove3 = true;
-  } else if (stack.rewardTile === 'recruit2') {
-    // Recruit 2 workers: the engine cannot pick the islands to place them on.
-    gameState.turnState.pendingRecruit = (gameState.turnState.pendingRecruit || 0) + 2;
-  } else if (stack.rewardTile === 'coins3') {
-    player.coins += 3;
-  } else if (stack.rewardTile === 'pagoda1') {
-    // D10: the reward is placing one floor for FREE, not getting a floor back.
-    // The engine cannot prompt for a location, so flag it and let the UI honour
-    // it by running an extra buildPagoda() for this player before the turn ends.
-    // The UI MUST consume this flag; it is cleared by endTurn() either way.
-    gameState.turnState.pendingFreePagoda = true;
-  }
 
   // Move card to completed
   stack.completed.push(card);
@@ -720,6 +839,8 @@ export function completePublicGoal(gameState, stackIndex) {
 export function completePrivateGoal(gameState, goalIndex, rewardChoice) {
   const player = gameState.players[gameState.currentPlayerIndex];
 
+  requireSideAction(gameState, 'complete a private goal');
+
   if (goalIndex < 0 || goalIndex >= player.privateGoals.length) {
     throw new Error('Invalid private goal index');
   }
@@ -735,8 +856,11 @@ export function completePrivateGoal(gameState, goalIndex, rewardChoice) {
   if (rewardChoice === 'coins') {
     player.coins += 2;
   } else if (rewardChoice === 'worker') {
-    // Recruit 1 — place from existing supply, same convention as 'recruit2'.
-    gameState.turnState.pendingRecruit = (gameState.turnState.pendingRecruit || 0) + 1;
+    // R7: a worker recruited any way OTHER than from a water bonus goes to one
+    // of the two START islands, the player's choice. The engine cannot make that
+    // choice, so it records the debt and the UI places the worker.
+    gameState.turnState.pendingStartIslandRecruit =
+      (gameState.turnState.pendingStartIslandRecruit || 0) + 1;
   } else {
     throw new Error('Invalid reward choice');
   }
@@ -750,19 +874,37 @@ export function completePrivateGoal(gameState, goalIndex, rewardChoice) {
 /**
  * Take the Crow token (Karasu)
  * bonusChoice = 'recruit2' | 'coins3'
+ *
+ * R2 (§7.3). The Crow is a loan, not a one-off debt:
+ *   - you need 4+ VP to take it at all;
+ *   - it costs 4 VP EVERY time you take it, including taking it back off
+ *     somebody who took it off you (there is no "already paid" discount);
+ *   - while you hold it you collect 2 coins at the start of each of YOUR turns
+ *     (paid by endTurn(), so the turn you take it you collect nothing);
+ *   - you lose 10 VP if you are still holding it at game end.
+ * The 12-coin buyback is deleted outright: the only way the Crow leaves you is
+ * for another player to take it.
  */
 export function takeCrowGoal(gameState, bonusChoice) {
   const player = gameState.players[gameState.currentPlayerIndex];
 
-  // Check if this is the first time taking the crow
-  // crowPenaltyPaid is an array, not a Set, so it survives the JSON round-trip
-  // the undo system uses
-  const isFirstTime = !gameState.crowPenaltyPaid.includes(player.id) && gameState.crowHolder !== player.id;
+  requireSideAction(gameState, 'take the Crow');
 
-  if (isFirstTime) {
-    player.score -= CROW.firstTimePenalty;  // -4 VP
-    gameState.crowPenaltyPaid.push(player.id);
+  // Validate the bonus choice BEFORE anything is charged, so a bad choice cannot
+  // cost the player 4 VP for nothing.
+  if (bonusChoice !== 'recruit2' && bonusChoice !== 'coins3') {
+    throw new Error('Invalid bonus choice');
   }
+
+  if (player.score < CROW.entryRequirement) {
+    throw new Error(
+      `Need at least ${CROW.entryRequirement} VP to take the Crow (have ${player.score})`
+    );
+  }
+
+  // Charged on EVERY take. Losing the Crow to someone else costs the previous
+  // holder nothing — they simply stop paying.
+  player.score -= CROW.takeCost;
 
   // Remove from previous holder (if any)
   if (gameState.crowHolder !== null && gameState.crowHolder !== player.id) {
@@ -776,66 +918,43 @@ export function takeCrowGoal(gameState, bonusChoice) {
 
   // Apply bonus
   if (bonusChoice === 'recruit2') {
-    // Recruit = PLACE workers from your existing supply onto islands you occupy;
-    // it does not grant new ones. Use the same pending-flag convention as the
-    // 'recruit2' reward tile so the UI performs one placement flow for both.
-    gameState.turnState.pendingRecruit = (gameState.turnState.pendingRecruit || 0) + 2;
-  } else if (bonusChoice === 'coins3') {
-    player.coins += 3;
+    // R7: workers recruited by the Crow go to a START island of the player's
+    // choice, so the engine records the debt and the UI places them.
+    gameState.turnState.pendingStartIslandRecruit =
+      (gameState.turnState.pendingStartIslandRecruit || 0) + 2;
   } else {
-    throw new Error('Invalid bonus choice');
+    player.coins += 3;
   }
 
   gameState.turnState.sideActionDone = true;
 }
 
 /**
- * Spend coins to return the Crow to the board
- */
-export function spendCoinsReturnCrow(gameState) {
-  const player = gameState.players[gameState.currentPlayerIndex];
-
-  if (!player.holdsKarasu) {
-    throw new Error('Player does not hold the Crow');
-  }
-
-  if (player.coins < CROW.returnCost) {
-    throw new Error(`Not enough coins (need ${CROW.returnCost}, have ${player.coins})`);
-  }
-
-  player.coins -= CROW.returnCost;
-  player.holdsKarasu = false;
-  gameState.crowHolder = null;
-}
-
-/**
  * Spend a Lucky Fish to take an extra main action
+ *
+ * R1: the price track is PER PLAYER — your 1st fish costs 3, your 2nd 5, your
+ * 3rd 7, indexed by your own `fishPlaced`. What another player has spent is
+ * irrelevant. A festival returns your fish and resets the price with them.
+ * B8: all FOUR main actions are available, Move 3 included (§7.4).
  */
 export function spendLuckyFish(gameState, extraMainAction) {
   const player = gameState.players[gameState.currentPlayerIndex];
 
+  requireSideAction(gameState, 'spend a Lucky Fish');
+
   // Validate the extra action type FIRST. This used to be checked at the very
-  // end, after the coins, the fish and the track slot had already been spent,
-  // so a bad action type left the player charged for nothing.
-  if (![MAIN_ACTIONS.BUILD_BRIDGE, MAIN_ACTIONS.BUILD_PAGODA, MAIN_ACTIONS.HOLD_FESTIVAL].includes(extraMainAction)) {
-    throw new Error('Invalid extra action (cannot use Move 3 or Complete Goal as Lucky Fish action)');
+  // end, after the coins and the fish had already been spent, so a bad action
+  // type left the player charged for nothing.
+  if (![MAIN_ACTIONS.BUILD_BRIDGE, MAIN_ACTIONS.BUILD_PAGODA, MAIN_ACTIONS.HOLD_FESTIVAL, MAIN_ACTIONS.MOVE_3].includes(extraMainAction)) {
+    throw new Error('Invalid extra action (a Lucky Fish buys one of the four main actions)');
   }
 
-  // Find first empty slot in Lucky Fish track
-  let slotIndex = -1;
-  for (let i = 0; i < gameState.luckyFishTrack.length; i++) {
-    if (gameState.luckyFishTrack[i] === null) {
-      slotIndex = i;
-      break;
-    }
+  const fishPlaced = player.fishPlaced || 0;
+  if (fishPlaced >= LUCKY_FISH_COSTS.length) {
+    throw new Error(`All ${LUCKY_FISH_COSTS.length} of your Lucky Fish are already in the Palace`);
   }
 
-  if (slotIndex === -1) {
-    throw new Error('No available Lucky Fish slots');
-  }
-
-  const costs = [3, 5, 7];  // Per slot
-  const cost = costs[slotIndex];
+  const cost = LUCKY_FISH_COSTS[fishPlaced];
 
   if (player.coins < cost) {
     throw new Error(`Not enough coins (need ${cost}, have ${player.coins})`);
@@ -845,12 +964,10 @@ export function spendLuckyFish(gameState, extraMainAction) {
     throw new Error('No Lucky Fish available');
   }
 
-  // Deduct coins and fish
+  // Deduct coins and fish, and advance this player's own price track
   player.coins -= cost;
   player.fish--;
-
-  // Mark slot as filled
-  gameState.luckyFishTrack[slotIndex] = player.id;
+  player.fishPlaced = fishPlaced + 1;
 
   // The extra main action itself is performed by the caller. Record it as a
   // pending-action flag so the entitlement lives in the state rather than only
@@ -864,6 +981,15 @@ export function spendLuckyFish(gameState, extraMainAction) {
  * End the current player's turn
  */
 export function endTurn(gameState) {
+  // R5 (§8): once a trigger has fired the game is over as soon as THAT TURN
+  // ends - there is no "finish the round so everyone has equal turns". This
+  // deliberately reverses the earlier D12 decision, so the trigger player does
+  // not hand their opponents a free extra turn to react with.
+  if (gameState.endGameTriggered && !gameState.gameOver) {
+    gameState.gameOver = true;
+    calculateFinalScores(gameState);
+  }
+
   // Move to next player
   gameState.currentPlayerIndex = (gameState.currentPlayerIndex + 1) % gameState.players.length;
 
@@ -875,34 +1001,33 @@ export function endTurn(gameState) {
     sideActionDone: false,
     selectedAction: null,
     pendingBridgeSelection: null,
-    pendingFreePagoda: false,
-    pendingMove3: false,
-    pendingRecruit: 0,
+    pendingStartIslandRecruit: 0,
+    pendingBridgeRecruit: null,
     pendingLuckyFishAction: null,
   };
 
   gameState.turnCount++;
 
-  // D12: the round must be completed after an end-game trigger, so that every
-  // player has taken the same number of turns. Once play would return to the
-  // player who triggered the end, the round is complete and the game is over.
-  if (gameState.endGameTriggered && !gameState.gameOver &&
-      gameState.currentPlayerIndex === gameState.endGameTriggeredBy) {
-    gameState.gameOver = true;
-    calculateFinalScores(gameState);
+  // R2: Crow income. Paid to the player whose turn is STARTING, which is why it
+  // lives here rather than in takeCrowGoal() - the turn on which you take the
+  // Crow pays you nothing, and every later turn of yours pays 2 coins.
+  if (!gameState.gameOver) {
+    const nextPlayer = gameState.players[gameState.currentPlayerIndex];
+    if (nextPlayer && nextPlayer.holdsKarasu) {
+      nextPlayer.coins += CROW.incomePerTurn;
+    }
   }
 }
 
 /**
  * Check end-game conditions
  *
- * A trigger does NOT end the game immediately: it flags the end and records
- * whose turn it was, and endTurn() finishes the game once the round is complete.
- * All three triggers go through this same deferred path.
+ * A trigger does NOT end the game mid-turn: it flags the end, and endTurn()
+ * closes the game when the CURRENT turn finishes (R5). All three triggers go
+ * through this same path.
  */
 export function checkEndGame(gameState) {
-  // Already over, or already counting down the final round - nothing to do.
-  // (Re-triggering would push the end back by another round.)
+  // Already over, or the end has already been flagged - nothing to do.
   if (gameState.gameOver || gameState.endGameTriggered) {
     return;
   }
@@ -929,7 +1054,6 @@ export function checkEndGame(gameState) {
   }
 
   gameState.endGameTriggered = true;
-  gameState.endGameTriggeredBy = gameState.currentPlayerIndex;
   gameState.gameOverReason = reason;
 }
 
@@ -943,15 +1067,35 @@ export function calculateFinalScores(gameState) {
   }
   gameState.finalScoresApplied = true;
 
-  // Longest chain bonus (per-player table bonus + 15 VP for the overall longest)
+  // Longest chain bonus (per-player table bonus + 15 VP for the overall
+  // longest). This also seeds player.endGame with the breakdown the end screen
+  // has to show (B9).
   applyEndGameBonuses(gameState);
 
-  // Crow penalty
+  // Crow penalty (R2 — 10 VP)
   for (const player of gameState.players) {
-    if (player.holdsKarasu) {
-      player.score -= CROW.endGamePenalty;
+    const penalty = player.holdsKarasu ? CROW.endGamePenalty : 0;
+    player.score -= penalty;
+    // applyEndGameBonuses() always creates endGame; the guard is only for a
+    // caller that reached here with a hand-built state.
+    if (player.endGame) {
+      player.endGame.crowPenalty = penalty;
     }
   }
+}
+
+/**
+ * Final standings, best first (B9, §8)
+ *
+ * Most VP wins; a tie is broken by COINS. Still tied is a genuine shared
+ * victory, and the order between those players is not meaningful. Returns a new
+ * array of the same player objects - it never mutates the game state, so it is
+ * safe to call from a renderer.
+ */
+export function getFinalRankings(gameState) {
+  return [...gameState.players].sort(
+    (a, b) => (b.score - a.score) || (b.coins - a.coins)
+  );
 }
 
 /**
@@ -1150,11 +1294,15 @@ export function getIslandMajority(gameState, islandId) {
 
 /**
  * The Firefly Bonus for the festival caller
- * 2 VP for every worker of ANY owner standing on an island one bridge away from
- * the festival island. Workers on the festival island itself do NOT count (they
- * already score the island's base rate), and an island reachable only by two or
- * more bridges contributes nothing - only direct neighbours are counted, so the
- * "exactly one bridge" reading is honoured by never walking past depth 1.
+ * B3 (§6.3): 2 VP for every worker of ANY owner standing on the FESTIVAL ISLAND
+ * ITSELF, plus 2 VP for every worker of any owner on an island exactly one
+ * bridge away. The workers on the island were previously omitted, which quietly
+ * halved the bonus on a busy island; they score the island's base rate AND the
+ * firefly rate, because they are two different awards (the base rate is paid to
+ * every player, the firefly bonus only to the caller). An island reachable only
+ * by two or more bridges contributes nothing - only direct neighbours are
+ * counted, so the "exactly one bridge" reading is honoured by never walking past
+ * depth 1.
  *
  * Each bridge's connection is resolved through getConnection() and its from/to
  * compared. It used to be prefiltered with
@@ -1188,9 +1336,10 @@ function getIslandsOneBridgeAway(gameState, islandId) {
 
 function calculateFireflyBonus(gameState, festivalIslandId, festivalCallerId) {
   let bonusVP = 0;
-  const adjacent = getIslandsOneBridgeAway(gameState, festivalIslandId);
+  // B3: the festival island itself counts, then every island one bridge away.
+  const adjacent = [festivalIslandId, ...getIslandsOneBridgeAway(gameState, festivalIslandId)];
 
-  // Count workers on adjacent islands (2 VP per worker, whoever owns them)
+  // Count workers on those islands (2 VP per worker, whoever owns them)
   for (const islandId of adjacent) {
     const islandState = gameState.islands[islandId];
     if (!islandState) continue;
@@ -1204,12 +1353,47 @@ function calculateFireflyBonus(gameState, festivalIslandId, festivalCallerId) {
 }
 
 /**
+ * Which bridge does this player cross to get from `from` to `to`?
+ *
+ * B10 allows up to 3 bridges on one island pair, and R3 makes OWNERSHIP decide
+ * whether the hop is free, so "the bridge on this connection" is no longer a
+ * well-defined thing. The rule: THE MOVER ALWAYS USES THEIR OWN BRIDGE IF ONE IS
+ * THERE. Only if they own none on that connection do they pay a toll, and then
+ * to the owner of one of the bridges that are there.
+ *
+ * Without this the answer depended on the insertion order of gameState.bridges -
+ * build a parallel bridge of your own next to a rival's and you might still be
+ * charged to cross your own connection.
+ *
+ * Returns { own: boolean, ownerId } or null when no bridge spans the pair.
+ */
+function findCrossingBridge(gameState, playerId, from, to) {
+  let rival = null;
+
+  for (const bridge of gameState.bridges) {
+    const conn = getConnection(gameState, bridge.connectionId);
+    if (!conn) continue;
+    if (!((conn.from === from && conn.to === to) || (conn.from === to && conn.to === from))) continue;
+
+    // Own bridge wins outright — stop looking.
+    if (String(bridge.ownerId) === String(playerId)) {
+      return { own: true, ownerId: bridge.ownerId };
+    }
+    if (!rival) rival = { own: false, ownerId: bridge.ownerId };
+  }
+
+  return rival;
+}
+
+/**
+ * Validate ONE movement of a Move 3 batch against R3 — see the block comment on
+ * move3() for the rule itself.
+ *
  * workerCounts: optional { islandId: { playerId: count } } overlay used by move3()
  * so a batch of movements is validated against the counts as they will be, not
  * as they were before the batch started. Defaults to the live island counts.
  */
 function validateWorkerPath(gameState, playerId, path, workerCounts = null) {
-  // Check that path is connected via bridges
   let tollCost = 0;
   // One entry PER BRIDGE CROSSED, not per owner. This used to be a Set, so a
   // path crossing two bridges owned by the same opponent charged the mover 2
@@ -1221,29 +1405,29 @@ function validateWorkerPath(gameState, playerId, path, workerCounts = null) {
     const from = path[i];
     const to = path[i + 1];
 
-    // Find bridge between these islands.
-    // NOTE: this takes the FIRST bridge on the connection regardless of owner.
-    // buildBridge() allows two bridges on one connection, so a player who owns
-    // a parallel bridge there can still be charged a toll for the opponent's.
-    // Left as-is deliberately: it is a rules question for the designer, and the
-    // Move 3 UI mirrors it so the quoted toll always matches the charged toll.
-    let bridgeFound = false;
-    for (const bridge of gameState.bridges) {
-      const conn = getConnection(gameState, bridge.connectionId);
-      if (!conn) continue;
-      if ((conn.from === from && conn.to === to) || (conn.from === to && conn.to === from)) {
-        bridgeFound = true;
-        if (bridge.ownerId !== playerId) {
-          tollCost++;
-          tollsOwed.push(bridge.ownerId);
-        }
-        break;
-      }
-    }
-
-    if (!bridgeFound) {
+    const crossing = findCrossingBridge(gameState, playerId, from, to);
+    if (!crossing) {
       return { valid: false, reason: `No bridge between ${from} and ${to}` };
     }
+
+    if (crossing.own) continue;
+
+    // R3: an opponent's bridge is a movement all by itself. A path that crosses
+    // one and then keeps going is not one movement, so it is refused outright
+    // rather than being quietly re-costed - splitting it here would spend more
+    // of the three movements than the caller asked for.
+    if (path.length > 2) {
+      return {
+        valid: false,
+        reason:
+          `${from} -> ${to} crosses an opponent's bridge, so it must be a movement of its own. ` +
+          `Split this path into separate movements: one per run of your own bridges, ` +
+          `one per opponent bridge crossed.`,
+      };
+    }
+
+    tollCost++;
+    tollsOwed.push(crossing.ownerId);
   }
 
   // Check worker cap on destination island
@@ -1268,11 +1452,17 @@ function validateWorkerPath(gameState, playerId, path, workerCounts = null) {
   return { valid: true, tollCost, tollsOwed };
 }
 
-function collectWaterBonus(gameState, player, bonus, destinationIslandId = null) {
-  /**
-   * Award a water bonus to the player
-   * destinationIslandId: if provided (during bridge building), new workers are placed on this island
-   */
+/**
+ * Award a water bonus to the player
+ * connection: the connection the bridge that collected this bonus was built on.
+ *
+ * R7: a worker recruited from a `W` water tile is placed on EITHER OF THE TWO
+ * ISLANDS THE NEW BRIDGE CONNECTS, the player's choice - not dumped on the
+ * connection's nominal `to` end, which is just whichever way round the board
+ * data happens to list the pair. The engine cannot make that choice, so it
+ * records turnState.pendingBridgeRecruit and the UI places the worker.
+ */
+function collectWaterBonus(gameState, player, bonus, connection = null) {
   switch (bonus.type) {
     case '$2':
     case '5VP':
@@ -1286,9 +1476,20 @@ function collectWaterBonus(gameState, player, bonus, destinationIslandId = null)
       break;
 
     case 'W':
-      // Extra worker - place on destination island if provided, otherwise add to personal supply
-      if (destinationIslandId) {
-        gameState.islands[destinationIslandId].workers[player.id] = (gameState.islands[destinationIslandId].workers[player.id] || 0) + 1;
+      // R7: owed to one of the two ends of the new bridge. `count` accumulates
+      // so a single bridge crossing two `W` tiles owes two workers over the same
+      // pair of islands. With no connection to attach it to (a caller outside
+      // bridge building) the worker just goes back to the personal supply.
+      if (connection) {
+        const pending = gameState.turnState.pendingBridgeRecruit;
+        if (pending && pending.islands[0] === connection.from && pending.islands[1] === connection.to) {
+          pending.count += 1;
+        } else {
+          gameState.turnState.pendingBridgeRecruit = {
+            count: 1,
+            islands: [connection.from, connection.to],
+          };
+        }
       } else {
         player.workersInPersonalSupply += 1;
       }
@@ -1318,9 +1519,8 @@ function getConnection(gameState, connectionId) {
  * ignore both flags and keep offering spent actions, so every caller had to
  * re-filter; the gate lives here now instead.
  *
- * The pending-action flags documented above createGame() are entitlements to an
- * EXTRA main action of a specific kind, so they re-open exactly that one type
- * after the main action has been spent.
+ * Since R4 deleted the public-goal reward tiles, the ONLY way to get a second
+ * main action is a Lucky Fish, which records the single action type it paid for.
  *
  * Turn state only describes the player currently on turn: a query about anyone
  * else is answered ungated, so callers can still ask "what could this opponent
@@ -1332,8 +1532,6 @@ function canTakeMainAction(gameState, playerId, actionType) {
   const turnState = gameState.turnState || {};
   if (!turnState.mainActionDone) return true;
 
-  if (actionType === MAIN_ACTIONS.MOVE_3 && turnState.pendingMove3) return true;
-  if (actionType === MAIN_ACTIONS.BUILD_PAGODA && turnState.pendingFreePagoda) return true;
   // spendLuckyFish() records the one main action type it was paid for
   if (turnState.pendingLuckyFishAction === actionType) return true;
 
@@ -1378,15 +1576,23 @@ export function getValidActions(gameState, playerId) {
     if (islandState.pagoda.sorinCapped) continue;
 
     const playerWorkers = islandState.workers[playerId] || 0;
-    if (playerWorkers > 0) {
-      const majority = getIslandMajority(gameState, islandId);
-      if (majority.leaders.includes(playerId)) {
-        actions.push({
-          type: 'festival',
-          islandId,
-          description: `Hold festival on ${islandId}`,
-        });
-      }
+    if (playerWorkers === 0) continue;
+
+    // B1/R9 and B2 — mirror holdFestival()'s two structural requirements, so the
+    // list never offers an action the engine will immediately refuse.
+    const pagodaHeight = islandState.pagoda.floors.length;
+    const sizeInfo = islandState.tile && islandState.tile.size ? ISLAND_SIZES[islandState.tile.size] : null;
+    const minHeight = sizeInfo && typeof sizeInfo.minFestivalHeight === 'number' ? sizeInfo.minFestivalHeight : 0;
+    if (pagodaHeight < minHeight) continue;
+    if (getBridgesOnIsland(gameState, islandId).length < pagodaHeight) continue;
+
+    const majority = getIslandMajority(gameState, islandId);
+    if (majority.leaders.includes(playerId)) {
+      actions.push({
+        type: 'festival',
+        islandId,
+        description: `Hold festival on ${islandId}`,
+      });
     }
   }
 
@@ -1409,8 +1615,12 @@ export function getValidActions(gameState, playerId) {
 
       if (fromWorkers === 0 && toWorkers === 0) continue;
 
-      // Check if bridge already exists
-      if (gameState.bridges.some(b => b.connectionId === connection.id)) continue;
+      // B10 (§5.1): up to THREE bridges may share an island pair, so keep
+      // offering the connection until it is full. This used to stop at the
+      // first bridge, which made parallel bridges unreachable for bots and for
+      // the "2 bridges on the same pair" private goal.
+      const bridgesHere = gameState.bridges.filter(b => b.connectionId === connection.id).length;
+      if (bridgesHere >= MAX_BRIDGES_PER_CONNECTION) continue;
 
       // No free lane: every route is blocked by an existing bridge (or the
       // connection has no straight line at all, which is a board-data defect -
@@ -1438,6 +1648,9 @@ export function getValidActions(gameState, playerId) {
     const islandState = gameState.islands[islandId];
 
     if (!island) continue;
+
+    // B4 (§5.2): never on a start island
+    if (island.isStarter) continue;
 
     const playerWorkers = islandState.workers[playerId] || 0;
     if (playerWorkers > 0 && player.pagodaFloorsRemaining > 0) {

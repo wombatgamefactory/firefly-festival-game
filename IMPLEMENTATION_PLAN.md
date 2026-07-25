@@ -78,6 +78,97 @@ Repo stayed green throughout: 8/8 and 5/5.
 
 ---
 
+### 25 July 2026 — session 3 — RULES CONFORMANCE AUDIT AND FIX — COMPLETE
+
+Dean supplied `Firefly Festival Rules - Dev Handoff.md` (root) — the first complete,
+consolidated rules text, built from rulebook v9 + board v21 + the July spreadsheet and
+CSVs. The whole engine was audited against it. **26 differences were found. Dean
+adjudicated every contested one, and the handoff doc won all of them** — there was no
+case where the code turned out to represent a newer intent worth keeping.
+
+**The handoff doc is now the single source of truth for the rules.** `IMPLEMENTATION_PLAN.md`
+section 3 below is superseded wherever it disagrees.
+
+**9 rulings (R1–R9) + 10 unambiguous bugs (B1–B10) implemented.** Full spec, including
+the exact identifier contract the agents worked to, is in the session scratchpad as
+`RULES_FIX_CONTRACT.md`; the rulings are summarised here:
+
+| R | Ruling | Reverses |
+|---|---|---|
+| R1 | Lucky Fish track is **per-player** 3/5/7 (`player.fishPlaced`), not a shared 3-slot table track | closes **Q5** |
+| R2 | Crow: 4+ VP to take, **4 VP charged every take**, +2 coins at the start of each of your turns, −10 at game end. **12-coin buyback deleted** — it was never a rule | |
+| R3 | Move 3: own-network run = 1 movement; each opponent bridge = its own movement, 1 coin. Mixed routes decompose strictly (own → rival → own = **3 movements**) | |
+| R4 | **Public goal reward tiles are not a rule** — removed from engine, UI and bots | |
+| R5 | Game ends **at the end of the turn the trigger fired on**, not after completing the round | **reverses D12** |
+| R6 | **12** pagoda floors per player, not 20 | |
+| R7 | **NEW RULE.** Water-reward worker → either island the new bridge connects. Every other recruit → either start island | needs adding to the rulebook |
+| R10 | **NEW RULE, 26 Jul, amends R7.** The medium pagoda reward's 2 workers go straight onto **the island you built on, ignoring its worker cap**. The over-cap island is legal and **persists** — §5.3's end-of-turn limit governs movement only, so nobody may move ONTO it, but nothing evicts the workers already there | needs adding to the rulebook |
+| R8 | Pagoda rewards are **per-tile**, read off the printed art (medium = recruit 2 / draw a private goal) | closes **Q6** |
+| R9 | Minimum festival pagoda height is per-tile: 1 / 3 / 5 | |
+
+Bugs fixed: **B1** min pagoda height and **B2** bridges ≥ height were *never checked* —
+a festival on a bare island with no bridges scored fine; **B3** the firefly bonus omitted
+workers on the festival island itself (the §6 worked example scored 4 instead of 10);
+**B4** pagodas could be built on start islands (and paid the large-island reward, because
+starter tiles have `size: null`); **B5** Sōrin was per board, not per player count;
+**B6** the 2–3p island mix was S3/M5/L2; **B7** the 12-island chain table thresholds were
+wrong; **B8** Move 3 was excluded as a Lucky Fish action; **B9** no coin tie-break and no
+score breakdown; **B10** the 3-bridges-per-pair cap did not exist in either direction.
+
+**Also fixed, found during the work and not in the original audit:**
+- **No side-action gate in the engine.** `completePublicGoal`, `completePrivateGoal`,
+  `takeCrowGoal` and `spendLuckyFish` all *set* `sideActionDone` but none *checked* it,
+  so anything bypassing `getValidActions()` could claim two goals or spend three fish in
+  one turn. Guard added to all four. It immediately caught the bots doing exactly that.
+- **`validateWorkerPath()` picked the first bridge on a connection regardless of owner.**
+  Tolerable when only one bridge per pair was reachable; with B10 allowing three and R3
+  making ownership decide the toll, it made cost depend on `gameState.bridges` insertion
+  order. Now the mover always uses their own bridge if one spans the connection.
+- **The private-goal UI was still showing placeholders.** All 50 cards have carried real
+  titles, text and machine-checkable conditions since session 2, but both the panel and
+  the Goal Zone still rendered `Private Goal 22`, hid the requirement, hard-coded every
+  row as met, and displayed a banner claiming the cards were unwritten and "always
+  claimable". Now shows the real title, text, live progress and a READY / NOT YET badge,
+  with the claim buttons disabled until the condition is genuinely met.
+
+**Three harness defects fixed** (the suites were flattering the code):
+- `smoke.mjs` **discarded the bots' `action.movements`** and substituted its own random
+  adjacent-island hop, then counted the resulting rejections against the bots. It also
+  fired the Crow and Lucky Fish pokes blind, ignoring the 4-VP entry requirement, the
+  one-side-action rule and affordability — guaranteed failures every run, which made a
+  clean run indistinguishable from a broken one.
+- `rules-check.mjs` D1a/D2/D3/D6 built festivals on bare islands, which B1/B2 now forbid.
+  Fixtures rebuilt and expected VP recalculated for B3.
+- The new `rules-audit.mjs` tripped its own side-action gate in three checks.
+
+**New permanent suite: `node tests/rules-audit.mjs`** — 26 behavioural checks, one per
+ruling and bug. Validated as non-vacuous: **0/26 against the pre-session commit**, 26/26
+now. Run it alongside the other three after any rules change.
+
+**Final state — all four suites green, verified independently rather than from the
+agents' self-reports:** `rules-audit` 26/26 · `rules-check` 8/8 · `goals-check` ALL PASS ·
+`smoke` 5/5 with **0 failed actions out of ~1,770** across 6 seed/player-count configs.
+App loads and plays in Chromium with **zero console errors**. Bots emit zero illegal
+actions over 21,586 measured actions; heuristic still beats random 38–2 (2p) and 39–1 (4p).
+
+**⚠️ Still uncommitted, as with sessions 1 and 2.** A safety copy of `src/`, `tests/`,
+`style.css`, `index.html` and both planning docs is in the session scratchpad under
+`backup-pre-rules-fix/`, but that is session-scoped.
+
+**Open, for Dean:**
+1. **Festivals are now rare** — roughly 2 per 60-turn game, because B1/B2 finally gate
+   them. The Sōrin clock barely ticks, so games end almost entirely on "last pagoda floor
+   placed". Worth a playtest: this is the intended rule, but it changes pacing a lot.
+2. **~1 game in 200 reaches a dead board that can never end** — every non-starter island
+   capped or at 5 floors, the rest unreachable, players out of coins and bridge tokens.
+   No legal state-changing action exists, so no trigger can fire. An "all players pass ⇒
+   game ends" trigger would close it. Needs a rules decision.
+3. **R7 is not in any document yet** — it needs adding to the handoff doc and the rulebook.
+4. `completePrivateGoal()` adds the VP *before* validating `rewardChoice`, so an invalid
+   choice leaves the score raised. Pre-existing, out of scope, worth a follow-up.
+
+---
+
 ## 1. Status Snapshot
 
 Vanilla ES modules, no build step. `npm run dev` serves on :8080. Playwright available for browser tests.

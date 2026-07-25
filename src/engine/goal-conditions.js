@@ -516,10 +516,15 @@ const PLAYER_METRICS = {
     return sizes.size;
   },
 
-  // Fishy: how many of the three Lucky Fish (Palace) track spaces the player holds
+  // Fishy: how many of this player's own three fish are in the Palace.
+  // R1: the Lucky Fish track is PER PLAYER, so this is simply their own
+  // `fishPlaced` counter — there is no shared 3-slot board track to search, and
+  // "have all 3 fish in the Palace" is fishPlaced >= 3. A festival returns the
+  // fish and resets the counter, so the card has to be claimed while they are
+  // still spent.
   luckyFishSlots(gameState, playerId) {
-    return (gameState.luckyFishTrack || [])
-      .filter(slot => slot !== null && slot !== undefined && samePlayer(slot, playerId)).length;
+    const player = (gameState.players || []).find(p => samePlayer(p.id, playerId));
+    return (player && player.fishPlaced) || 0;
   },
 
   // Corner to Corner: 1 if own bridges form a continuous path between the two

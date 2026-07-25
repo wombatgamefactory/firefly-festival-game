@@ -68,10 +68,12 @@ const pick = arr => arr[Math.floor(rng() * arr.length)];
 // Import the engine. Other agents may be mid-edit; fail loudly but cleanly.
 // ---------------------------------------------------------------------------
 
-let engine, bot;
+let engine, bot, ruleConstants;
 try {
   engine = await import('../src/engine/game.js');
   bot = await import('../src/bots/randomBot.js');
+  // The Crow and Lucky Fish pokes below need the real thresholds, not copies
+  ruleConstants = await import('../src/engine/rules.js');
 } catch (err) {
   console.error('\nFAILED TO IMPORT THE ENGINE — the game cannot even load.\n');
   console.error(err && err.stack ? err.stack : err);
@@ -92,6 +94,8 @@ const {
   takeCrowGoal,
   spendLuckyFish,
 } = engine;
+
+const { CROW, LUCKY_FISH_COSTS } = ruleConstants;
 
 for (const [name, fn] of Object.entries({ createGame, getValidActions, endTurn, checkEndGame })) {
   if (typeof fn !== 'function') {
@@ -146,28 +150,40 @@ function bridgeCells() {
   return [];
 }
 
-/** The bot proposes `{ type: 'move3' }` with no path; the engine wants a full
- *  island path. Prefer a hop the player could actually make (a real bridge),
- *  falling back to any adjacent island so illegal-move handling is exercised. */
+/** Fallback for a bot that proposes `{ type: 'move3' }` with no `movements`.
+ *
+ *  Both bots now ship real R3-legal movements, so this is only reached by a
+ *  scripted or --skip-filtered choice. It returns a single legal one-bridge hop:
+ *  under R3 (§5.3) a movement is either a run along your OWN bridges or exactly
+ *  one hop across somebody else's for 1 coin, so an unbridged or unaffordable
+ *  hop is not a move the engine can accept. It used to return those anyway, "so
+ *  illegal-move handling is exercised" — which put guaranteed failures into the
+ *  tally and made a clean run impossible to distinguish from a broken one. That
+ *  belongs in rules-audit.mjs, which tests rejection deliberately. */
 function pickMovePath(gs, playerId) {
   const held = Object.keys(gs.islands).filter(id => (gs.islands[id].workers[playerId] || 0) > 0);
   if (held.length === 0) return null;
 
   const conns = (gs.board.connections || []);
-  const bridged = [];
-  const unbridged = [];
+  const free = [];
+  const tolled = [];
 
   for (const from of held) {
     for (const c of conns) {
       if (c.from !== from && c.to !== from) continue;
       const to = c.from === from ? c.to : c.from;
-      const hasBridge = gs.bridges.some(b => b.connectionId === c.id);
-      (hasBridge ? bridged : unbridged).push([from, to]);
+      const bridges = gs.bridges.filter(b => b.connectionId === c.id);
+      if (bridges.length === 0) continue;
+      // Own bridge wins where several span one connection — matches the engine's
+      // findCrossingBridge(), so the harness never mis-predicts the toll.
+      if (bridges.some(b => b.ownerId === playerId)) free.push([from, to]);
+      else tolled.push([from, to]);
     }
   }
 
-  const chosen = bridged.length ? pick(bridged) : unbridged.length ? pick(unbridged) : null;
-  return chosen;
+  const affordable = gs.players[playerId].coins >= 1 ? tolled : [];
+  if (free.length) return pick(free);
+  return affordable.length ? pick(affordable) : null;
 }
 
 /** randomBot.decideAction with --skip filtering applied. Same logic as the bot
@@ -196,6 +212,13 @@ function perform(gs, action, playerId) {
         holdFestival(gs, action.islandId);
         break;
       case 'move3': {
+        // The bots plan their own R3-legal batch now, so honour it. Substituting
+        // a harness-invented path here discarded the thing under test and then
+        // blamed the bots for the rejection.
+        if (Array.isArray(action.movements) && action.movements.length > 0) {
+          move3(gs, action.movements);
+          break;
+        }
         const path = pickMovePath(gs, playerId);
         if (!path) throw new Error('No worker available to move');
         move3(gs, [{ path }]);
@@ -211,7 +234,8 @@ function perform(gs, action, playerId) {
         takeCrowGoal(gs, rng() < 0.5 ? 'recruit2' : 'coins3');
         break;
       case 'luckyFish':
-        spendLuckyFish(gs, 'pagoda');
+        // Move 3 is a legal extra action now (B8), so rotate through all four.
+        spendLuckyFish(gs, pick(['bridge', 'pagoda', 'festival', 'move3']));
         break;
       default:
         throw new Error(`Harness does not handle action type "${type}"`);
@@ -282,8 +306,23 @@ try {
 
     // The bot never proposes the Crow or Lucky Fish (getValidActions omits
     // them), so poke them occasionally to keep those code paths covered.
-    if (!gs.gameOver && rng() < 0.08) perform(gs, { type: 'crow' }, playerId);
-    if (!gs.gameOver && rng() < 0.08) perform(gs, { type: 'luckyFish' }, playerId);
+    //
+    // The pokes must respect the same preconditions a player would: only one
+    // side action per turn (§7.1/§7.4, now enforced by the engine), 4+ VP to take
+    // the Crow (R2/§7.3), and a fish plus the coins for YOUR next Palace slot
+    // (R1/§7.4). Firing them blind guaranteed rejections every run, which is
+    // noise in the tally rather than coverage — a failure here should mean a
+    // real defect.
+    const p = gs.players[playerId];
+    const sideFree = () => !gs.gameOver && !gs.turnState.sideActionDone;
+
+    if (sideFree() && p.score >= CROW.entryRequirement && rng() < 0.08) {
+      perform(gs, { type: 'crow' }, playerId);
+    }
+    if (sideFree() && p.fish > 0 && p.fishPlaced < LUCKY_FISH_COSTS.length
+        && p.coins >= LUCKY_FISH_COSTS[p.fishPlaced] && rng() < 0.08) {
+      perform(gs, { type: 'luckyFish' }, playerId);
+    }
 
     if (gs.gameOver) break;
 

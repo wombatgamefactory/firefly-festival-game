@@ -11,9 +11,18 @@ export const STARTING_RESOURCES = {
   fish: 3,
   workerOnBoard: 4,     // 2 on each starter island (one per starter)
   workersInSupply: 8,   // remaining workers in personal supply (12 total)
-  pagodaFloors: 20,     // in personal supply
+  pagodaFloors: 12,     // in personal supply (R6 -- was 20; §2 "Per player")
   bridgeTokens: 20,     // in personal supply
 };
+
+/**
+ * Sōrin tokens available in the game, by player count (§3.13).
+ * This is a PLAYER-COUNT scaling, not a per-board constant -- a 2-player game on
+ * the 12-island board and a 3-player game on the same board get different
+ * supplies. `createGame()` reads this; the board configs deliberately carry no
+ * `sorinCount`.
+ */
+export const SORIN_BY_PLAYER_COUNT = { 2: 6, 3: 8, 4: 10, 5: 12, 6: 15 };
 
 // Board selection by player count
 export const BOARD_FOR_PLAYER_COUNT = {
@@ -51,32 +60,41 @@ export const SIDE_ACTIONS = {
   LUCKY_FISH: 'fish',
 };
 
-// Island sizes and their base VP per piece
+/**
+ * Island sizes: base VP per piece at a festival, worker capacity, and the
+ * minimum pagoda height the island needs before a festival may be held there
+ * (R9 / §5.4 req. 1 -- the `1+`, `3+`, `5` printed on the tile art).
+ */
 export const ISLAND_SIZES = {
-  small: { vpPerPiece: 1, workerCap: 4 },
-  medium: { vpPerPiece: 3, workerCap: 5 },
-  large: { vpPerPiece: 5, workerCap: 6 },
+  small: { vpPerPiece: 1, workerCap: 4, minFestivalHeight: 1 },
+  medium: { vpPerPiece: 3, workerCap: 5, minFestivalHeight: 3 },
+  large: { vpPerPiece: 5, workerCap: 6, minFestivalHeight: 5 },
 };
 
-// Reward tiles for public goals
-export const REWARD_TILES = {
-  MOVE_3: 'move3',           // Gain extra move action
-  RECRUIT_2: 'recruit2',     // Recruit 2 workers
-  GAIN_3_COINS: 'coins3',    // Gain 3 coins
-  FREE_PAGODA: 'pagoda1',    // Place 1 free pagoda floor
-};
-
-// Lucky Fish costs (escalating)
+/**
+ * Lucky Fish costs, in coins (R1). Indexed by how many fish THAT PLAYER has
+ * already placed in the Palace: their 1st fish costs 3, their 2nd 5, their 3rd 7.
+ * The track is per-player, not a shared 3-slot strip on the board -- see
+ * `player.fishPlaced`.
+ */
 export const LUCKY_FISH_COSTS = [3, 5, 7];
 
-// Crow mechanics
+/**
+ * Crow mechanics (R2, §7.3).
+ * You may only take the Crow with 4+ VP, and you pay 4 VP EVERY time you take it
+ * (not just the first). While you hold it you collect 2 coins at the start of
+ * each of your turns, and you lose 10 VP if you still hold it at game end.
+ * There is no buyback -- the Crow only leaves you when another player takes it.
+ */
 export const CROW = {
-  firstTimePenalty: 4,     // -4 VP when first taking the crow
-  returnCost: 12,          // 12 coins to return to board
-  endGamePenalty: 8,       // -8 VP if holding at game end
-  takeBonus1: 'recruit2',  // Recruit 2 workers
-  takeBonus2: 'coins3',    // Or gain 3 coins
+  entryRequirement: 4,     // must have >= 4 VP to take it
+  takeCost: 4,             // -4 VP charged on EVERY take
+  incomePerTurn: 2,        // +2 coins at the start of each of your turns
+  endGamePenalty: 10,      // -10 VP if holding at game end
 };
+
+// Maximum bridges any single island pair may carry (B10, §5.1)
+export const MAX_BRIDGES_PER_CONNECTION = 3;
 
 // Festival scoring
 export const FESTIVAL = {
@@ -86,7 +104,7 @@ export const FESTIVAL = {
 // Longest chain bonus
 export const LONGEST_CHAIN_BONUS = 15;
 
-// Number of public goal slots on the board (one reward tile each)
+// Number of public goal stacks in play (§3.5 -- 4 of the 6 goal types are chosen)
 export const PUBLIC_GOAL_SLOTS = 4;
 
 // VP awarded per difficulty level (index 0 = difficulty 1)
@@ -334,8 +352,9 @@ const PRIVATE_GOAL_DATA = [
   { id: 27, group: G.ECONOMIC, icon: 'festival.png', vp: 'vp_8.png', title: 'Festival Fortune',
     text: 'Score if you start a Festival on an island with 3+ opponent meeples on it',
     condition: { metric: 'eventFlag', op: '>=', value: 1, flag: 'festivalWith3PlusOpponents' } },
-  // "In the Palace" = on the Lucky Fish track. All 3 of the track's spaces are
-  // yours at once (they clear when you have a worker at a festival).
+  // "In the Palace" = fish you have spent on the Lucky Fish track. The track is
+  // per-player (R1), so this is `player.fishPlaced >= 3` -- all 3 of your own
+  // fish spent (they come back when you have a worker at a festival).
   { id: 28, group: G.ECONOMIC, icon: 'bonus_action.png', vp: 'vp_7.png', title: 'Fishy',
     text: 'Have all 3 fish in the Palace',
     condition: { metric: 'luckyFishSlots', op: '>=', value: 3 } },
@@ -452,18 +471,20 @@ function shuffled(items, rng = Math.random) {
 /**
  * Initialize the public goal stacks for a game.
  * The board has PUBLIC_GOAL_SLOTS (4) slots, so 4 of the 6 goal groups are
- * randomly chosen and the 4 distinct reward tiles are randomly dealt one each.
+ * randomly chosen (§3.5).
+ *
+ * R4: reward tiles are NOT a rule. Completing a public goal awards only the VP
+ * printed on the card -- there is no extra tile bonus, so no `rewardTile` key.
+ *
  * rng: optional function returning 0..1 (seedable in tests).
  */
 export function createPublicGoalStacks(rng = Math.random) {
   const groups = shuffled(PUBLIC_GOAL_STACKS, rng).slice(0, PUBLIC_GOAL_SLOTS);
-  const tiles = shuffled(Object.values(REWARD_TILES), rng).slice(0, PUBLIC_GOAL_SLOTS);
 
-  return groups.map((stack, i) => ({
+  return groups.map(stack => ({
     type: stack.type,
     name: stack.name,
     text: stack.text,
-    rewardTile: tiles[i],
     cards: stack.cards.map(card => ({ ...card, condition: { ...card.condition } })),
     completed: [],            // Cards completed in this game
   }));

@@ -1,11 +1,13 @@
 # Tests
 
-Two plain Node scripts, no test framework and no dependencies. The package is
+Plain Node scripts, no test framework and no dependencies. The package is
 `"type": "module"`, so they run directly:
 
 ```sh
 node tests/smoke.mjs        # does a full bot-vs-bot game run without crashing?
 node tests/rules-check.mjs  # are the specific rules from the plan correct yet?
+node tests/goals-check.mjs  # are the goal cards well-formed and judged correctly?
+node tests/rules-audit.mjs  # are the 25 July 2026 rules rulings implemented?
 ```
 
 Both are engine-only — no browser, no DOM, no Playwright. They import
@@ -100,6 +102,81 @@ Notes on how the checks are written:
 The suite was validated by running it against the last commit before the current
 round of engine fixes: all 8 checks failed there, each for the reason documented
 in the plan.
+
+---
+
+## `rules-audit.mjs` — are the 25 July 2026 rulings implemented?
+
+The permanent regression harness for the 19 rules changes agreed on 25 July
+2026: Dean's rulings **R1–R9** plus the plain bugs **B1–B10** in
+`Firefly Festival Rules - Dev Handoff.md` §5–§8. 26 checks, one PASS/FAIL line
+each, and a final `N/M checks passed` tally.
+
+Unlike `rules-check.mjs`, this one **exits non-zero whenever anything fails** —
+it is meant to end up permanently green and stay that way, so a red line is a
+regression rather than a progress report. `--verbose` prints stack traces.
+
+| Check | Rule |
+|---|---|
+| R1a / R1b | Lucky Fish prices are per player (3/5/7); a festival returns fish *and* resets `fishPlaced` for everyone with a worker there |
+| R2a–R2e | Crow: 4+ VP to take, 4 VP charged on *every* take, 2 coins at the start of each of your *later* turns, −10 VP at game end, and no 12-coin buyback |
+| R3 | Move 3: an own-bridge run of any length is one free movement; one opponent bridge is one movement costing 1 coin to its owner; a route that mixes the two in a single movement is rejected |
+| R4 | A public goal awards the card's VP and nothing else — no reward tiles |
+| R5 | The game ends at the end of the turn the trigger fired on, not a round later |
+| R6 | 12 pagoda floors per player (placed until the engine refuses, then counted) |
+| R7a / R7b | A water-reward worker is owed to one of the two islands the new bridge connects; a Crow / private-goal / medium-pagoda recruit is owed to a start island |
+| R8 | Each island tile pays the pagoda reward printed on its art (1c / 2c / recruit 2 / draw a private goal / 3c / 4c) |
+| B1 / R9 | Minimum pagoda height for a festival comes from the tile: Small 1, Medium 3, Large 5 |
+| B2 | Distinct bridges touching the island must be ≥ the pagoda's height, all owners counted |
+| B3 | The firefly bonus counts workers on the festival island itself as well as on directly connected islands |
+| B4 | Pagodas can never be built on a start island, and `getValidActions()` never offers one |
+| B5 | Sōrin supply is 6/8/10/12/15 for 2/3/4/5/6 players |
+| B6 | A 2–3 player game deals Small 4 / Medium 3 / Large 3 |
+| B7 | Both boards score a 10-island chain at 20 and a 12-island chain at 30 |
+| B8 | A Lucky Fish may buy any of the four main actions, Move 3 included |
+| B9a / B9b | A VP tie at game end is broken by coins; `calculateFinalScores()` records the chain/Crow detail the end screen shows |
+| B10a / B10b | Up to 3 bridges may share a connection, a 4th is rejected, and the connection keeps being offered until it is full |
+
+How the checks are written, and why:
+
+- **Behavioural, never constant-asserting.** Every check drives the real engine
+  functions and asserts on the resulting state. `assert(CROW.endGamePenalty === 10)`
+  would pass while `calculateFinalScores()` quietly ignored the constant, which
+  is the exact shape of most of these bugs — so R2d holds a festival-free game to
+  final scoring and measures the VP the Crow holder actually loses. The single
+  exception is R2e, an export that must no longer exist and has no behaviour left.
+- **Topology is looked up, not hard-coded.** Islands, connections and multi-island
+  paths are found by searching the live board, and checks that need a high-degree
+  island (B1's Large case needs five distinct bridges) fall back from the
+  12-island board to the 18-island one automatically.
+- **`turnState` is never replaced wholesale.** `beginTurn()` clears only
+  `mainActionDone` / `sideActionDone`, so a missing pending-action field (R7's
+  `pendingStartIslandRecruit`, `pendingBridgeRecruit`) shows up as a failure
+  instead of being papered over by a turn state the harness invented.
+- **B9a has no engine-side ranking to call.** The final ordering lives in
+  `renderEndScreen()`, so the check imports `src/ui/board-render.js`, renders into
+  a stub container and reads the order out of the HTML. It will use an engine
+  helper instead (`getFinalRankings` / `getFinalStandings` / `rankPlayers`) the
+  moment one is exported.
+
+The suite was validated by running it against `git archive HEAD` — the last
+commit before this round of rules work — where **all 26 checks failed**, each
+for the reason named in the contract.
+
+Note that R5 deliberately **reverses** `rules-check.mjs`'s D12: the game now ends
+at the end of the triggering player's turn rather than completing the round, so
+those two checks can never be green at the same time. D12 is the stale one.
+
+---
+
+## `goals-check.mjs` — are the goal cards sane?
+
+Structural checks over the 50 private goal cards (unique ids, real VP, every
+`condition.metric` implemented, JSON round-trip safe), targeted positive and
+negative cases for the hard graph/geometry cards, the event-flag contract
+between `game.js` and `goal-conditions.js`, and dealing for 2–6 players. The
+invariant it exists to protect: **no card may be claimable on a fresh board.**
+Exits non-zero on any failure.
 
 ---
 
