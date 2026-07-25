@@ -2,7 +2,7 @@
  * Setup screen UI for player configuration and game start
  */
 
-import { PLAYER_COLORS, AI_DIFFICULTIES } from '../engine/rules.js';
+import { PLAYER_COLORS, AI_DIFFICULTIES, RULEBOOK_URL } from '../engine/rules.js';
 
 export function renderSetupScreen(container, onGameStart) {
   // Drifting firefly motes. Pure CSS animation; the inline custom properties
@@ -27,7 +27,7 @@ export function renderSetupScreen(container, onGameStart) {
           <img src="images/splash_hero.jpg" alt="Firefly Festival — lantern-lit islands joined by wooden bridges at sunset" />
         </figure>
 
-        <p class="ff-setup__hook">Every tower is a promise your bridges must keep.</p>
+        <p class="ff-setup__hook">A route-building game with a third dimension</p>
 
         <ul class="ff-setup__facts">
           <li><strong>2&ndash;6</strong><span>Players</span></li>
@@ -53,13 +53,16 @@ export function renderSetupScreen(container, onGameStart) {
           <div class="ff-setup__actions">
             <button id="startButton" class="ff-setup__button">Start Game</button>
             <p class="ff-setup__hint">Set every player to a bot to watch a demo game.</p>
+            <a class="ff-setup__rules-link" href="${RULEBOOK_URL}" target="_blank" rel="noopener">
+              <span aria-hidden="true">📖</span> Read the rulebook (PDF)
+            </a>
           </div>
         </div>
 
         <section class="ff-setup__about">
           <h2 class="ff-setup__h2">About the Game</h2>
           <p>
-            A route-building game with a third dimension: bridges spread your network
+            Every tower is a promise your bridges must keep. Bridges spread your network
             outward, pagodas push your skyline upward &mdash; and neither can grow
             without the other.
           </p>

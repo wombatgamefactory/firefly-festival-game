@@ -33,6 +33,12 @@ export const BOARD_FOR_PLAYER_COUNT = {
   6: '18-island',
 };
 
+// The published rulebook. This is the permanent link — nothing is bundled with
+// the site, so the PDF can be revised without a redeploy. Linked from both the
+// setup screen and the turn controls; opened in a new tab so a game in progress
+// is never navigated away from.
+export const RULEBOOK_URL = 'https://www.wombatgamefactory.com/files/firefly_festival_rulebook.pdf';
+
 // AI difficulty levels
 export const AI_DIFFICULTIES = {
   EASY: 'easy',      // Random moves

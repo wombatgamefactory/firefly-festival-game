@@ -31,7 +31,14 @@ export const BOARD_12 = {
   connections: [
     // Define valid bridge connections between islands.
     // Bridges are orthogonal only (see the geometry note on BOARD_18). Audited
-    // 25 July 2026: all 19 connections here yield at least one bridge lane.
+    // 25 July 2026: all 20 connections here yield at least one bridge lane.
+    //
+    // That audit only ever ran one way — "every listed connection is
+    // buildable" — which cannot catch the opposite fault: a pair with a
+    // perfectly clear straight lane that nobody listed, so the board refuses a
+    // bridge a player can see is possible. F-H was exactly that (Dean, 25 July
+    // 2026): five cells straight down column 11, passing clear to the right of
+    // G, and the only route between those two islands.
     { id: 'S1-A', from: 'S1', to: 'A' },
     { id: 'S1-C', from: 'S1', to: 'C' },
     { id: 'A-B', from: 'A', to: 'B' },
@@ -45,6 +52,7 @@ export const BOARD_12 = {
     { id: 'E-H', from: 'E', to: 'H' },
     { id: 'E-S2', from: 'E', to: 'S2' },
     { id: 'F-G', from: 'F', to: 'G' },
+    { id: 'F-H', from: 'F', to: 'H' },
     { id: 'F-I', from: 'F', to: 'I' },
     { id: 'G-H', from: 'G', to: 'H' },
     { id: 'G-J', from: 'G', to: 'J' },
@@ -150,6 +158,47 @@ export const BOARD_18 = {
 };
 
 /**
+ * Display names for the islands.
+ *
+ * The board still identifies an island by its letter everywhere in the rules,
+ * the code and the saved state — these are purely what the player reads on the
+ * tile. Each name starts with its own letter, so "Enju" and "E" are obviously
+ * the same place and a rules reference still lands. Kept to two syllables so it
+ * fits the name chip at any board size.
+ *
+ * Both boards share the map: the 12-island board uses S1/S2 and A–J, the
+ * 18-island board carries on through P.
+ */
+export const ISLAND_NAMES = {
+  S1: 'Sora',   // sky
+  S2: 'Suzu',   // bell
+  A: 'Ama',     // the sea divers
+  B: 'Basho',   // place; also the poet
+  C: 'Chiyo',   // a thousand generations
+  D: 'Daiko',   // the festival drum
+  E: 'Enju',    // the pagoda tree
+  F: 'Fuji',
+  G: 'Gion',    // Kyoto's lantern-festival quarter
+  H: 'Hana',    // flower
+  I: 'Iwa',     // rock
+  J: 'Jomon',
+  K: 'Koi',
+  L: 'Lian',    // lotus
+  M: 'Momo',    // peach
+  N: 'Nara',
+  O: 'Obon',    // the lantern festival
+  P: 'Peng',    // the great myth-bird
+};
+
+/**
+ * The name to print for an island. Falls back to the raw id so a board that
+ * grows past P still renders something rather than "undefined".
+ */
+export function getIslandName(islandId) {
+  return ISLAND_NAMES[islandId] || islandId;
+}
+
+/**
  * Island tile deck system - randomize and assign island sizes for each game.
  *
  * R8: the pagoda reward is PER TILE, read off the printed tile art, not a flat
@@ -159,6 +208,14 @@ export const BOARD_18 = {
  *   { type: 'coins',       amount: n }  gain n coins
  *   { type: 'recruit',     amount: n }  recruit n workers (R7: to a start island)
  *   { type: 'privateGoal', amount: n }  draw n private goal cards
+ *
+ * NOTE on `image`: the board no longer draws these files. Islands are painted
+ * with the four `island_fancy_*` images, chosen by SIZE, and everything the old
+ * tiles had printed on them (VP per piece, festival height, reward, the size
+ * letter) is drawn over that art at render time — see renderIslandInfoHtml()
+ * in ui/board-render.js. The filenames are kept because they are still the
+ * canonical reference art for a tile variant, and the physical tiles are
+ * printed from them.
  *
  * Verified against the printed art (Dean, 25 July 2026):
  *   island_small_1  = 1 coin        | island_small_2  = 2 coins

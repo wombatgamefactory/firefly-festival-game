@@ -3,10 +3,13 @@
  * Handles SVG board visualization, player panels, goal cards
  */
 
-import { getIsland, getWaterBonus } from '../engine/boards.js';
+import { getIsland, getWaterBonus, getIslandName } from '../engine/boards.js';
 import { getWaterRewardTile, getTileSizeForBoard } from '../engine/water-bonuses.js';
 import { describeProgress } from '../engine/goal-conditions.js';
-import { CROW, LUCKY_FISH_COSTS, ISLAND_SIZES } from '../engine/rules.js';
+import { CROW, LUCKY_FISH_COSTS, ISLAND_SIZES, RULEBOOK_URL } from '../engine/rules.js';
+
+/** Islands occupy 3×3 grid cells, anchored at their (x, y). */
+const ISLAND_GRID_SIZE = 3;
 
 export function renderGameScreen(container, gameState, onPlayerAction, onUndo) {
   const html = `
@@ -20,14 +23,17 @@ export function renderGameScreen(container, gameState, onPlayerAction, onUndo) {
 
         <div class="ff-turn-banner" id="turnInfo"></div>
 
-        <!-- Action Menu -->
-        <div class="ff-action-menu" id="actionMenu"></div>
-
-        <!-- Action Mode Info -->
+        <!-- What the game is waiting for, and the controls for it. Both sit
+             ABOVE the action list: a prompt buried under eight buttons and a
+             Lucky Fish table reads as leftover UI, and the player is left
+             wondering why the board is still lit. -->
         <div id="actionModeInfo" class="ff-action-mode-info" style="display: none;"></div>
 
         <!-- Controls for multi-step action modes (Move 3, Recruit) -->
         <div id="actionPanel"></div>
+
+        <!-- Action Menu -->
+        <div class="ff-action-menu" id="actionMenu"></div>
 
         <!-- Undo / End Turn, pinned to the foot of the column -->
         <div class="ff-turn-controls" id="turnControls"></div>
@@ -41,6 +47,9 @@ export function renderGameScreen(container, gameState, onPlayerAction, onUndo) {
       <!-- Right column: goals & game state -->
       <div class="ff-column ff-column--goals ff-right-panel" id="rightPanel"></div>
     </div>
+
+    <!-- Festival scoring breakdown, shown over everything once a festival lands -->
+    <div id="festivalModal" class="ff-festival-modal" style="display: none;"></div>
 
     <button id="undoBtn" style="display: none;" onclick=""></button>
   `;
@@ -169,17 +178,64 @@ export function nextLuckyFishForPlayer(player) {
 }
 
 /**
- * Distinct bridges touching an island, counting every owner (§5.4 req. 2).
- * Bridges, not segments — a 4-segment bridge counts once.
+ * B2 (§5.4 req. 2): distinct island pairs touching this island that carry a
+ * bridge, counting every owner — i.e. how many neighbours it is bridged to.
+ *
+ * Dean, 25 July 2026: connections, not bridge pieces and not segments. A
+ * 4-segment bridge counts once, and a second or third bridge stacked on the same
+ * pair (B10 allows 3) adds nothing. Mirrors countConnectionsOnIsland() in
+ * game.js, which is the authority.
  */
-export function countBridgesOnIsland(gameState, islandId) {
-  let count = 0;
+export function countConnectionsOnIsland(gameState, islandId) {
+  const connections = new Set();
   for (const bridge of gameState.bridges) {
     const conn = gameState.board.connections.find(c => c.id === bridge.connectionId);
     if (!conn) continue;
-    if (conn.from === islandId || conn.to === islandId) count += 1;
+    if (conn.from === islandId || conn.to === islandId) connections.add(conn.id);
   }
-  return count;
+  return connections.size;
+}
+
+/**
+ * Why `playerId` may NOT add a pagoda floor to `islandId`, as a sentence the
+ * player can act on — or null if the build is legal.
+ *
+ * Mirrors buildPagoda()'s validation in rulebook order, so the message names
+ * the FIRST thing the player has to fix. This is the explanation layer; the
+ * engine still enforces every one of these.
+ */
+export function getPagodaBlockReason(gameState, islandId, playerId) {
+  const island = gameState.islands[islandId];
+  if (!island) return `${islandId} is not an island on this board.`;
+
+  // B4 (§5.2) — never on a start island
+  if (island.isStarter) {
+    return `${islandId} is a start island — pagodas can never be built there.`;
+  }
+
+  // Q12, 25 July 2026 — a festival seals the island against further floors
+  if (island.pagoda && island.pagoda.sorinCapped) {
+    return `${islandId} has already hosted a festival — its pagoda is sealed with a Sōrin, `
+      + 'so no more floors can be added.';
+  }
+
+  // §5.2 — max height 5
+  const height = island.pagoda ? island.pagoda.floors.length : 0;
+  if (height >= 5) {
+    return `The pagoda on ${islandId} is already at its maximum height of 5 floors.`;
+  }
+
+  // §5.2 — you must be standing there
+  if ((island.workers[playerId] || 0) === 0) {
+    return `You have no worker on ${islandId} — a pagoda may only be built where you stand.`;
+  }
+
+  const player = gameState.players[playerId];
+  if (player && player.pagodaFloorsRemaining <= 0) {
+    return 'You have no pagoda floors left in your supply.';
+  }
+
+  return null;
 }
 
 /**
@@ -194,13 +250,14 @@ export function countBridgesOnIsland(gameState, islandId) {
  */
 export function getFestivalBlockReason(gameState, islandId, playerId) {
   const island = gameState.islands[islandId];
-  if (!island) return `${islandId} is not an island on this board.`;
+  const name = getIslandName(islandId);
+  if (!island) return `${name} is not an island on this board.`;
 
   if (island.isStarter) {
-    return `${islandId} is a start island — it has no pagoda spot, so it can never host a festival.`;
+    return `${name} is a start island — it has no pagoda spot, so it can never host a festival.`;
   }
   if (island.pagoda && island.pagoda.sorinCapped) {
-    return `${islandId} has already hosted a festival — its pagoda is sealed with a Sōrin.`;
+    return `${name} has already hosted a festival — its pagoda is sealed with a Sōrin.`;
   }
 
   const size = island.tile ? island.tile.size : null;
@@ -210,21 +267,24 @@ export function getFestivalBlockReason(gameState, islandId, playerId) {
   // Req. 1 — minimum pagoda height, printed on the tile (R9)
   const minHeight = size && ISLAND_SIZES[size] ? ISLAND_SIZES[size].minFestivalHeight : 1;
   if (height < minHeight) {
-    return `The pagoda on ${islandId} is ${height} floor${height === 1 ? '' : 's'}, `
+    return `The pagoda on ${name} is ${height} floor${height === 1 ? '' : 's'}, `
       + `and this ${sizeLabel} island needs ${minHeight}.`;
   }
 
-  // Req. 2 — distinct bridges touching the island must be >= the pagoda's height
-  const bridgeCount = countBridgesOnIsland(gameState, islandId);
+  // Req. 2 — distinct bridged CONNECTIONS must be >= the pagoda's height. A
+  // second bridge on a pair this island is already linked to does not count, so
+  // the message names neighbours rather than bridges to avoid sending the player
+  // off to double up a connection that will not help.
+  const bridgeCount = countConnectionsOnIsland(gameState, islandId);
   if (bridgeCount < height) {
-    return `The pagoda on ${islandId} is ${height} floor${height === 1 ? '' : 's'} but only `
-      + `${bridgeCount} bridge${bridgeCount === 1 ? '' : 's'} `
-      + `${bridgeCount === 1 ? 'reaches' : 'reach'} this island — you need at least ${height}.`;
+    return `The pagoda on ${name} is ${height} floor${height === 1 ? '' : 's'} but it is bridged to `
+      + `only ${bridgeCount} neighbouring island${bridgeCount === 1 ? '' : 's'} — you need at least `
+      + `${height}, each a different island.`;
   }
 
   // Req. 3 — one of your own workers must be standing there
   if ((island.workers[playerId] || 0) === 0) {
-    return `You have no worker on ${islandId}, and the caller must be present.`;
+    return `You have no worker on ${name}, and the caller must be present.`;
   }
 
   // Req. 4 — majority of PIECES (workers + pagoda floors + bridges), ties allowed
@@ -239,7 +299,7 @@ export function getFestivalBlockReason(gameState, islandId, playerId) {
     }
   }
   if (mine < best) {
-    return `You have ${mine} pieces on ${islandId} and ${bestName} has ${best} — `
+    return `You have ${mine} pieces on ${name} and ${bestName} has ${best} — `
       + 'you need the majority (a tie is enough).';
   }
 
@@ -264,6 +324,32 @@ function countFestivalPieces(gameState, islandId) {
   }
 
   return counts;
+}
+
+/**
+ * Why no island can host a festival for this player right now, or null if at
+ * least one can. This is the per-island half of the festival check only — it
+ * deliberately knows nothing about whether the turn's main action is spent, so
+ * the Lucky Fish panel (which buys an EXTRA main action) can reuse it.
+ *
+ * B1/B2 — the requirements are per-island, so a festival is only dead when NO
+ * island qualifies. When exactly one island is close, name its blocker;
+ * otherwise summarise and let the island click give the detail.
+ */
+function getFestivalIslandReason(gameState, playerId) {
+  const candidates = gameState.board.islands
+    .map(def => def.id)
+    .filter(id => !gameState.islands[id].isStarter
+      && !(gameState.islands[id].pagoda && gameState.islands[id].pagoda.sorinCapped));
+  const reasons = candidates
+    .map(id => getFestivalBlockReason(gameState, id, playerId))
+    .filter(reason => reason !== null);
+
+  if (reasons.length < candidates.length) return null;
+
+  return candidates.length === 0
+    ? 'No island can host a festival — every pagoda is sealed'
+    : (reasons.length === 1 ? reasons[0] : 'No island meets all four festival requirements yet');
 }
 
 /**
@@ -304,40 +390,53 @@ function getActionUnavailableReason(gameState, actionId) {
       }
       break;
 
-    case 'pagoda':
+    case 'pagoda': {
       if (!(currentPlayer.pagodaFloorsRemaining > 0)) {
         return 'No pagoda floors remaining';
       }
-      break;
-
-    case 'festival': {
-      // B1/B2 — the festival requirements are per-island, so the button is only
-      // dead when NO island qualifies. When exactly one island is close, name
-      // its blocker; otherwise summarise, and let the island click give detail.
-      const candidates = gameState.board.islands
-        .map(def => def.id)
-        .filter(id => !gameState.islands[id].isStarter
-          && !(gameState.islands[id].pagoda && gameState.islands[id].pagoda.sorinCapped));
-      const reasons = candidates
-        .map(id => getFestivalBlockReason(gameState, id, currentPlayer.id))
-        .filter(reason => reason !== null);
-      if (reasons.length === candidates.length) {
-        return candidates.length === 0
-          ? 'No island can host a festival — every pagoda is sealed'
-          : (reasons.length === 1 ? reasons[0] : 'No island meets all four festival requirements yet');
+      // Like the festival, a pagoda is a per-island action: the button is only
+      // dead when NO island qualifies (§5.2 — your worker must stand there, and
+      // it must not be a starter, sealed, or already five floors tall).
+      const buildable = gameState.board.islands
+        .some(def => getPagodaBlockReason(gameState, def.id, currentPlayer.id) === null);
+      if (!buildable) {
+        return 'No island where you can build — you need a worker off the start islands';
       }
       break;
     }
 
-    case 'privateGoal':
-      if (!currentPlayer.privateGoals || currentPlayer.privateGoals.length === 0) {
+    case 'festival': {
+      const reason = getFestivalIslandReason(gameState, currentPlayer.id);
+      if (reason) return reason;
+      break;
+    }
+
+    case 'privateGoal': {
+      const hand = currentPlayer.privateGoals || [];
+      if (hand.length === 0) {
         return 'No private goal cards in hand';
       }
+      // Holding a card is not the same as being able to score it. The button is
+      // dead until at least one card in hand actually passes its condition —
+      // the same test the claim buttons in the panel use.
+      if (!hand.some(goal => isGoalMet(gameState, currentPlayer.id, goal.condition))) {
+        return hand.length === 1
+          ? 'Your private goal is not met yet'
+          : `None of your ${hand.length} private goals are met yet`;
+      }
       break;
+    }
 
     case 'publicGoal':
       if (gameState.publicGoalStacks.every(stack => stack.cards.length === 0)) {
         return 'Every public goal card has been claimed';
+      }
+      // Only the revealed top card of each stack is claimable (§7.1), so the
+      // button is dead unless one of those four is met.
+      if (!gameState.publicGoalStacks.some(
+        stack => summarisePublicStack(gameState, stack, currentPlayer.id).met
+      )) {
+        return 'No public goal is met yet — see the Goal Zone for how close you are';
       }
       break;
 
@@ -381,11 +480,17 @@ function renderActionMenu(gameState, container, onPlayerAction) {
       title: 'Main action',
       note: 'one per turn',
       doneFlag: 'mainActionDone',
+      // One line of "what this actually does", straight from the rules (§5),
+      // so a new player never has to guess what a button will cost them.
       actions: [
-        { id: 'bridge', label: 'Bridge', image: 'images/action_bridge.png' },
-        { id: 'pagoda', label: 'Pagoda', image: 'images/action_build_pagoda.png' },
-        { id: 'move3', label: 'Move 3', image: 'images/action_move_3.png' },
-        { id: 'festival', label: 'Festival', image: 'images/action_festival.png' },
+        { id: 'bridge', label: 'Bridge', image: 'images/action_bridge.png',
+          desc: 'Straight line between two islands · 1 coin per space · then move workers across' },
+        { id: 'pagoda', label: 'Pagoda', image: 'images/action_build_pagoda.png',
+          desc: 'Free floor where you have a worker · max height 5 · take the island reward' },
+        { id: 'move3', label: 'Move 3', image: 'images/action_move_3.png',
+          desc: '3 movements · a chain of your own bridges is 1 move · 1 coin per rival bridge' },
+        { id: 'festival', label: 'Festival', image: 'images/action_festival.png',
+          desc: 'Score the island · needs the pagoda height, bridges, a worker and the majority' },
       ],
     },
     {
@@ -394,10 +499,14 @@ function renderActionMenu(gameState, container, onPlayerAction) {
       note: 'one per turn',
       doneFlag: 'sideActionDone',
       actions: [
-        { id: 'privateGoal', label: 'Private Goal', image: 'images/action_complete_goal_private.png' },
-        { id: 'publicGoal', label: 'Public Goal', image: 'images/action_complete_goal_public.png' },
-        { id: 'crow', label: 'Crow', image: 'images/action_raven.png' },
-        { id: 'fish', label: 'Lucky Fish', image: 'images/action_lucky_fish.png' },
+        { id: 'privateGoal', label: 'Private Goal', image: 'images/action_complete_goal_private.png',
+          desc: 'Reveal one you have met · its VP, plus 2 coins or a recruit · 1 goal a turn' },
+        { id: 'publicGoal', label: 'Public Goal', image: 'images/action_complete_goal_public.png',
+          desc: 'Claim the top card of a stack you have met · reveals a harder one · 1 goal a turn' },
+        { id: 'crow', label: 'Crow', image: 'images/action_raven.png',
+          desc: 'Costs 4 VP · take 3 coins or 2 recruits · +2 coins a turn · −10 VP if still held' },
+        { id: 'fish', label: 'Lucky Fish', image: 'images/action_lucky_fish.png',
+          desc: 'Pay a fish and 3 / 5 / 7 coins · then take an extra main action' },
       ],
     },
   ];
@@ -445,6 +554,7 @@ function renderActionMenu(gameState, container, onPlayerAction) {
         >
           <img src="${action.image}" alt="${action.label}" class="ff-action-icon" />
           <span class="ff-action-label">${action.label}</span>
+          ${action.desc ? `<span class="ff-action-desc">${action.desc}</span>` : ''}
           ${entitlement ? '<span class="ff-action-bonus-flag">FREE</span>' : ''}
         </button>
       `;
@@ -481,17 +591,27 @@ function renderTurnControls(gameState, container, onPlayerAction) {
   const currentPlayer = gameState.players[gameState.currentPlayerIndex];
   const turnState = gameState.turnState || {};
   const endTurnDisabled = !currentPlayer.isHuman;
+  // A recruit owed by a water reward is why the board is still lit after the
+  // bridge is finished. Saying "safe to end your turn" underneath it is the
+  // opposite of the truth, and makes the highlight look like a leftover.
+  const owesRecruit = getActionModeInfo() === 'recruit';
   const endTurnHint = endTurnDisabled
     ? `${currentPlayer.name} (AI) is thinking...`
-    : (turnState.mainActionDone
-      ? 'Main action taken — safe to end your turn'
-      : 'Main action not yet taken');
+    : (owesRecruit
+      ? 'Place your recruited worker on a glowing island first'
+      : (turnState.mainActionDone
+        ? 'Main action taken — safe to end your turn'
+        : 'Main action not yet taken'));
   const endTurnTitle = endTurnDisabled
     ? `Waiting for ${currentPlayer.name} (AI) to finish their turn`
     : 'Finish your turn and pass to the next player';
 
   container.innerHTML = `
     <span class="ff-turn-controls-hint">${endTurnHint}</span>
+    <a class="ff-rulebook-link" href="${RULEBOOK_URL}" target="_blank" rel="noopener"
+       title="Open the full rulebook (PDF) in a new tab">
+      <span aria-hidden="true">📖</span> Rulebook
+    </a>
     <div class="ff-turn-controls-buttons">
       <button
         class="ff-undo-button"
@@ -544,41 +664,87 @@ function describePath(path) {
  * Controls for the multi-step action modes. Sits above the board so it never
  * covers an island the player has to click.
  */
+/**
+ * Modes whose panel is a decision list rather than a board interaction, so it
+ * opens as a centred modal instead of being squeezed into the foot of the
+ * action column. Move 3 and Recruit are deliberately NOT here: their panels
+ * accompany island clicks, so covering the map would make them unusable.
+ *
+ * Lucky Fish closes itself the moment a choice is made — picking the extra
+ * action switches the mode to bridge/pagoda/festival, which is not a modal
+ * mode, so the board is clear for the island click that follows.
+ */
+const MODAL_PANEL_MODES = ['publicGoal', 'privateGoal', 'fish'];
+
 function renderActionPanel(gameState, container, onPlayerAction) {
   const mode = getActionModeInfo();
+  const panels = {
+    move3: renderMove3Panel,
+    recruit: renderRecruitPanel,
+    publicGoal: renderPublicGoalPanel,
+    privateGoal: renderPrivateGoalPanel,
+    crow: renderCrowPanel,
+    fish: renderFishPanel,
+  };
 
-  if (mode === 'move3') {
-    renderMove3Panel(gameState, container, onPlayerAction);
+  const render = panels[mode];
+  const isModal = MODAL_PANEL_MODES.includes(mode);
+
+  container.classList.toggle('ff-modal-host', isModal);
+
+  if (!render) {
+    container.innerHTML = '';
+    container.style.display = 'none';
+    delete container.dataset.openMode;
     return;
   }
 
-  if (mode === 'recruit') {
-    renderRecruitPanel(gameState, container, onPlayerAction);
-    return;
-  }
+  render(gameState, container, onPlayerAction);
 
-  if (mode === 'publicGoal') {
-    renderPublicGoalPanel(gameState, container, onPlayerAction);
-    return;
+  // An inline panel that opens below the fold is no use: bring it into view
+  // once, when its mode opens. Only on the change, so a refresh mid-action
+  // never yanks the column out from under the player.
+  if (!isModal && container.dataset.openMode !== mode) {
+    container.scrollIntoView({ block: 'nearest' });
   }
+  container.dataset.openMode = mode;
 
-  if (mode === 'privateGoal') {
-    renderPrivateGoalPanel(gameState, container, onPlayerAction);
-    return;
+  if (isModal) {
+    // The panel renderers set display:block for the inline case; the modal host
+    // needs to be a flex container so its card sits in the middle of the screen.
+    container.style.display = 'flex';
+    bindModalDismiss(container, onPlayerAction);
   }
+}
 
-  if (mode === 'crow') {
-    renderCrowPanel(gameState, container, onPlayerAction);
-    return;
+/**
+ * Clicking the dimmed backdrop closes the modal, exactly as the Cancel button
+ * does. Bound once per container — the panel's innerHTML is replaced on every
+ * refresh, but the host element itself survives.
+ */
+function bindModalDismiss(container, onPlayerAction) {
+  container._onCancel = onPlayerAction;
+  if (container._modalDismissBound) return;
+  container._modalDismissBound = true;
+
+  container.addEventListener('click', (e) => {
+    if (e.target === container && container.classList.contains('ff-modal-host')) {
+      if (container._onCancel) container._onCancel({ type: 'cancelMode' });
+    }
+  });
+
+  // Esc closes it too. One listener for the life of the document; it does
+  // nothing unless a modal is actually open.
+  if (!document._ffModalEscBound) {
+    document._ffModalEscBound = true;
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      const host = document.getElementById('actionPanel');
+      if (host && host.classList.contains('ff-modal-host') && host._onCancel) {
+        host._onCancel({ type: 'cancelMode' });
+      }
+    });
   }
-
-  if (mode === 'fish') {
-    renderFishPanel(gameState, container, onPlayerAction);
-    return;
-  }
-
-  container.innerHTML = '';
-  container.style.display = 'none';
 }
 
 // ---------------------------------------------------------------------------
@@ -622,6 +788,23 @@ function progressPercent(progress) {
  * Everything the UI needs to know about a public goal stack for the player
  * currently on turn: the top card, whether its condition is met, and by how far.
  */
+/**
+ * Is this goal's condition satisfied for `playerId` right now?
+ *
+ * Fails OPEN: a condition the engine cannot evaluate counts as claimable, so a
+ * malformed card can only ever cost the player a wasted click on a panel that
+ * says NOT YET — never a goal they were entitled to claim.
+ */
+function isGoalMet(gameState, playerId, condition) {
+  try {
+    const progress = describeProgress(gameState, playerId, condition);
+    return progress ? progress.met !== false : true;
+  } catch (e) {
+    console.warn('[board-render] could not evaluate goal condition:', e.message);
+    return true;
+  }
+}
+
 function summarisePublicStack(gameState, stack, playerId) {
   const card = stack.cards[0] || null;
   if (!card) {
@@ -715,12 +898,7 @@ function renderPrivateGoalPanel(gameState, container, onPlayerAction) {
         <span class="ff-claim-buttons">
           <button class="ff-panel-button ff-panel-button--primary" ${disabled}${why}
                   data-panel-action="claimPrivateGoal"
-                  data-goal-index="${index}"
-                  data-reward="coins">${goal.vp} VP + 2 coins</button>
-          <button class="ff-panel-button ff-panel-button--primary" ${disabled}${why}
-                  data-panel-action="claimPrivateGoal"
-                  data-goal-index="${index}"
-                  data-reward="worker">${goal.vp} VP + recruit 1</button>
+                  data-goal-index="${index}">Claim ${goal.vp} VP</button>
         </span>
       </li>
     `;
@@ -731,11 +909,11 @@ function renderPrivateGoalPanel(gameState, container, onPlayerAction) {
     <div class="ff-action-panel">
       <div class="ff-action-panel-header">
         <span class="ff-action-panel-title">Complete a Private Goal</span>
-        <span class="ff-move-coins">Side action · secret to you · pick the reward you want</span>
+        <span class="ff-move-coins">Side action · secret to you</span>
       </div>
       <div class="ff-action-panel-note">
-        Reveal a goal you have met to score it, and take either 2 coins or 1 recruit
-        (§7.2). One goal per turn, public or private.
+        Reveal a goal you have met and score the VP printed on it (§7.2).
+        One goal per turn, public or private.
       </div>
       <ul class="ff-claim-list">${rows || '<li class="ff-move-list-empty">No private goals in hand.</li>'}</ul>
       <div class="ff-action-panel-buttons">
@@ -844,7 +1022,11 @@ function renderFishPanel(gameState, container, onPlayerAction) {
     else if (player.coins < next.cost) reason = `Your next fish costs ${next.cost} coins`;
     else if (extra.id === 'bridge' && player.bridgeTokensRemaining <= 0) reason = 'No bridge tokens remaining';
     else if (extra.id === 'pagoda' && player.pagodaFloorsRemaining <= 0) reason = 'No pagoda floors remaining';
-    else if (extra.id === 'festival') reason = getActionUnavailableReason(gameState, 'festival');
+    // Only the PER-ISLAND test here. getActionUnavailableReason() would also
+    // report 'Main action already taken this turn', which is exactly the case a
+    // Lucky Fish exists to buy out of — that check killed the Festival button
+    // on virtually every fish spend.
+    else if (extra.id === 'festival') reason = getFestivalIslandReason(gameState, player.id);
 
     return `
       <button class="ff-panel-button ${reason ? '' : 'ff-panel-button--primary'}"
@@ -979,59 +1161,35 @@ function renderFishStripHtml(gameState) {
 
 function renderMove3Panel(gameState, container, onPlayerAction) {
   const data = readModeData('move3Data');
-  const movements = data.movements || [];
   const max = data.max || 3;
+  const used = data.used || 0;
+  const spent = data.spent || 0;
   const player = gameState.players[gameState.currentPlayerIndex];
-  const coinsSpent = data.coinsSpent || 0;
 
-  let moveList = '';
-  if (movements.length === 0) {
-    moveList = '<li class="ff-move-list-empty">No moves queued yet.</li>';
-  } else {
-    moveList = movements.map((m, idx) => {
-      // R3: a free move is a run through your own network; a 1-coin move is a
-      // single hop across one rival bridge, and the coin goes to its owner.
-      const kind = m.cost === 0
-        ? `your own bridges (${m.path.length - 1} bridge${m.path.length === 2 ? '' : 's'})`
-        : `across ${m.tollOwner ? `${m.tollOwner}'s` : "a rival's"} bridge`;
-      return `
-        <li class="ff-move-list-item">
-          <span class="ff-move-list-index">${idx + 1}.</span>
-          <span class="ff-move-list-path">${describePath(m.path)} <em>${kind}</em></span>
-          <span class="ff-move-list-cost">${describeToll(m.cost)}</span>
-        </li>
-      `;
-    }).join('');
-  }
+  // Each movement is applied as it is made, so this is a progress readout, not
+  // a queue waiting to be confirmed.
+  const pips = Array.from({ length: max }, (_, i) => `
+    <span class="ff-move-pip ${i < used ? 'ff-move-pip--used' : ''} ${i === used ? 'ff-move-pip--next' : ''}"></span>
+  `).join('');
 
   container.style.display = 'block';
   container.innerHTML = `
     <div class="ff-action-panel">
       <div class="ff-action-panel-header">
-        <span class="ff-action-panel-title">Move 3</span>
-        <span class="ff-move-counter" id="move3Counter">${movements.length}/${max} moves used</span>
-        <span class="ff-move-coins">
-          Coins ${player.coins}${coinsSpent > 0 ? ` &rarr; ${player.coins - coinsSpent} (${coinsSpent} in tolls)` : ''}
-        </span>
+        <span class="ff-action-panel-title">Move ${Math.min(used + 1, max)} of ${max}</span>
+        <span class="ff-move-pips">${pips}</span>
       </div>
 
       <div class="ff-action-panel-note">
-        One movement is <strong>either</strong> a run through your own connected bridges — any
-        length, free — <strong>or</strong> a single hop across <strong>one</strong> rival bridge,
-        costing 1 coin paid to its owner. Crossing rival territory and continuing on the far side
-        takes a separate movement for each leg.
+        Click a worker's island, then where it goes — it moves straight away.
+        Free anywhere in your own bridge network; 1 coin for one hop across a rival
+        bridge.${spent > 0 ? ` <em>${spent} coin${spent === 1 ? '' : 's'} paid in tolls; ${player.coins} left.</em>` : ''}
       </div>
 
-      <ol class="ff-move-list">${moveList}</ol>
-
       <div class="ff-action-panel-buttons">
-        <button class="ff-panel-button ff-panel-button--primary" data-panel-action="move3Confirm">
-          Confirm moves
+        <button class="ff-panel-button ff-panel-button--primary" data-panel-action="move3Done">
+          ${used > 0 ? 'Done moving' : 'Cancel'}
         </button>
-        <button class="ff-panel-button" data-panel-action="move3UndoLast" ${movements.length === 0 ? 'disabled' : ''}>
-          Undo last move
-        </button>
-        <button class="ff-panel-button" data-panel-action="move3Cancel">Cancel</button>
       </div>
     </div>
   `;
@@ -1039,18 +1197,6 @@ function renderMove3Panel(gameState, container, onPlayerAction) {
   attachPanelButtons(container, onPlayerAction);
 }
 
-/**
- * Recruit workers (R7).
- *
- * Where a recruited worker may go depends entirely on HOW it was obtained, so
- * the panel has two shapes:
- *   'start'  — Crow bonus, private-goal bonus, medium-island pagoda reward:
- *              the worker goes on EITHER START ISLAND, player's choice.
- *   'bridge' — a water reward collected by a new bridge: the worker goes on
- *              either of the TWO ISLANDS THAT BRIDGE CONNECTS, player's choice.
- * The legal islands themselves are computed in main.js and arrive here in
- * `recruitData.legalIslands`; this only renders the count and the reason.
- */
 function renderRecruitPanel(gameState, container, onPlayerAction) {
   const data = readModeData('recruitData');
   const count = data.count || 0;
@@ -1060,9 +1206,10 @@ function renderRecruitPanel(gameState, container, onPlayerAction) {
   const legal = data.legalIslands || [];
   const isBridge = data.source === 'bridge';
 
+  const legalNames = legal.map(getIslandName);
   const where = isBridge
-    ? `Water reward — place on either island the new bridge connects: <strong>${legal.join(' or ') || '—'}</strong>.`
-    : `Place on either <strong>start island</strong> (${legal.join(' or ') || 'both are full'}).`;
+    ? `Water reward — place on either island the new bridge connects: <strong>${legalNames.join(' or ') || '—'}</strong>.`
+    : `Place on either <strong>start island</strong> (${legalNames.join(' or ') || 'both are full'}).`;
 
   container.style.display = 'block';
   container.innerHTML = `
@@ -1264,6 +1411,328 @@ function renderBoard(gameState, svgContainer) {
   svgContainer.innerHTML = html;
 }
 
+// ---------------------------------------------------------------------------
+// Island art, and the information drawn on top of it
+//
+// The `island_fancy_*` paintings are deliberately blank in the middle: unlike
+// the old `island_small_1.png` family they have NOTHING printed on them — no
+// VP value, no festival requirement, no pagoda reward, not even the size
+// letter. Four images therefore cover every tile in the game, and everything
+// the printed tiles used to say is drawn here at render time, read straight
+// out of ISLAND_SIZES and the tile's own `reward` (R8). The numbers on the
+// board can no longer drift from the numbers the engine scores.
+//
+// The layout each island gets:
+//
+//     ┌──────────────────────────────┐
+//     │ (D·M)                  ┌───┐ │  name chip: island id + size
+//     │                        │ 🏮3│ │  VP for each of your pieces (§8)
+//     │      ▮▮▮ ★             ├───┤ │
+//     │      👤👤👤   3/5      │⛩3+│ │  pagoda floors a festival needs (§5.4)
+//     │                        ├───┤ │
+//     │                        │ ⓸ │ │  reward for building a floor here (§5.2)
+//     │                        └───┘ │
+//     └──────────────────────────────┘
+//
+// Left/centre is live state (pagoda, Sōrin, workers, occupancy); the right
+// rail is the tile's fixed spec. Start islands have no spec at all, so they
+// get no rail and the whole plaza for their workers.
+// ---------------------------------------------------------------------------
+
+const ISLAND_ART = {
+  start:  'images/island_fancy_start.png',
+  small:  'images/island_fancy_small.png',
+  medium: 'images/island_fancy_medium.png',
+  large:  'images/island_fancy_large.png',
+};
+
+/**
+ * How much bigger than its 3×3 block each painting is drawn. The art carries a
+ * margin of open water around the shore; at 1.0 the shore sits well inside the
+ * block and bridges appear to stop short of the land. Kept under 1.2 so the
+ * overspill can never reach a neighbouring island — the tightest gap on either
+ * board is a single grid cell.
+ */
+const ISLAND_ART_BLEED = 1.12;
+
+function islandArtFor(island) {
+  const size = island.tile ? island.tile.size : null;
+  if (island.isStarter || !size) return ISLAND_ART.start;
+  return ISLAND_ART[size] || ISLAND_ART.small;
+}
+
+/**
+ * The pagoda-building reward (R8) as its own piece of art. Every reward the
+ * two boards can actually deal has a painting: coins 1-4, recruit 2, and the
+ * private-goal vessel. Anything else falls back to a text chip rather than a
+ * broken image.
+ */
+function rewardArtFor(reward) {
+  if (!reward) return null;
+  switch (reward.type) {
+    case 'coins':
+      return reward.amount >= 1 && reward.amount <= 4
+        ? `images/island_reward_coin_${reward.amount}.png`
+        : null;
+    case 'recruit':
+      return reward.amount === 2 ? 'images/island_reward_recruit_2.png' : null;
+    case 'privateGoal':
+      return 'images/island_reward_goal_private.png';
+    default:
+      return null;
+  }
+}
+
+/** "4 coins" / "recruit 2 workers" / "draw a private goal" — for the tooltip. */
+function describeReward(reward) {
+  if (!reward) return 'no reward';
+  switch (reward.type) {
+    case 'coins':       return `${reward.amount} coin${reward.amount === 1 ? '' : 's'}`;
+    case 'recruit':     return `recruit ${reward.amount} worker${reward.amount === 1 ? '' : 's'}`;
+    case 'privateGoal': return `draw ${reward.amount} private goal card${reward.amount === 1 ? '' : 's'}`;
+    default:            return reward.type;
+  }
+}
+
+/** Short text for a reward with no art, so a chip is never empty. */
+function rewardShortText(reward) {
+  if (!reward) return '';
+  switch (reward.type) {
+    case 'coins':       return `${reward.amount}c`;
+    case 'recruit':     return `+${reward.amount}`;
+    case 'privateGoal': return 'PG';
+    default:            return '?';
+  }
+}
+
+/**
+ * Everything drawn on top of one island: the name chip, the spec rail, and the
+ * plaza of live pieces. Positions are fractions of `sizePx` so the whole thing
+ * scales with the board, and the geometry is inline while the look lives in
+ * style.css.
+ */
+function renderIslandInfoHtml(gameState, island, sizePx) {
+  const size = island.tile ? island.tile.size : null;
+  const spec = size ? ISLAND_SIZES[size] : null;
+  const px = fraction => `${(sizePx * fraction).toFixed(1)}px`;
+
+  let html = '';
+
+  // --- Name chip: which island this is, and how big --------------------------
+  // Centred on the top edge, which is the one part of an island nothing else
+  // ever reaches: the pagoda grows up the left, the spec rail owns the right,
+  // and the workers hold the middle. A five-floor tower used to put its Sōrin
+  // straight through a top-left chip.
+  const sizeLetter = size ? size.charAt(0).toUpperCase() : null;
+  const sizeName = size ? size.charAt(0).toUpperCase() + size.slice(1) : 'Start';
+  const capText = spec ? `, room for ${spec.workerCap} workers` : ', no worker limit';
+  html += `
+    <div class="ff-island-chip ff-island-chip--name"
+         title="${getIslandName(island.id)} (${island.id}) — ${sizeName} island${capText}"
+         style="left: 50%; transform: translateX(-50%); top: ${px(0.025)};
+                font-size: ${px(0.125)};
+                padding: ${px(0.008)} ${px(0.055)}; border-radius: ${px(0.05)};">
+      ${getIslandName(island.id)}${sizeLetter ? `<span class="ff-island-chip-size">${sizeLetter}</span>` : ''}
+    </div>
+  `;
+
+  // --- Spec rail: what the old tile art used to print ------------------------
+  if (spec) {
+    const chip = 0.23;
+    html += `
+      <div class="ff-island-rail" style="
+        right: ${px(0.025)}; top: 50%; transform: translateY(-50%);
+        width: ${px(chip)}; gap: ${px(0.03)};
+      ">
+    `;
+
+    // §8 — at a festival every piece you have here is worth this much. The
+    // lantern art has a blank medallion, so the number sits inside it.
+    html += `
+      <div class="ff-island-spec" style="height: ${px(chip)}; border-radius: ${px(0.045)};"
+           title="Festival scoring — ${spec.vpPerPiece} VP for each piece you have on this island">
+        <img src="images/icons/vp.png" alt="" />
+        <span class="ff-island-spec-value" style="font-size: ${px(0.115)}; top: 40%;">${spec.vpPerPiece}</span>
+      </div>
+    `;
+
+    // §5.4 req. 1 — the pagoda height a festival needs here
+    html += `
+      <div class="ff-island-spec" style="height: ${px(chip)}; border-radius: ${px(0.045)};"
+           title="A festival here needs a pagoda ${spec.minFestivalHeight} floor${spec.minFestivalHeight === 1 ? '' : 's'} high">
+        <img src="images/icons/pagoda.png" alt="" />
+        <span class="ff-island-spec-badge" style="font-size: ${px(0.1)};">${spec.minFestivalHeight}+</span>
+      </div>
+    `;
+
+    // §5.2 / R8 — what you gain the moment you add a floor here
+    const reward = island.tile ? island.tile.reward : null;
+    const rewardArt = rewardArtFor(reward);
+    html += `
+      <div class="ff-island-spec ff-island-spec--reward" style="height: ${px(chip)}; border-radius: ${px(0.045)};"
+           title="Build a pagoda floor here to gain: ${describeReward(reward)}">
+        ${rewardArt
+          ? `<img src="${rewardArt}" alt="" class="ff-island-spec-reward-art" />`
+          : `<span class="ff-island-spec-value" style="font-size: ${px(0.11)}; top: 50%;">${rewardShortText(reward)}</span>`}
+      </div>
+    `;
+
+    html += '</div>';
+  }
+
+  // --- Pagoda: a tower of floors up the left edge ---------------------------
+  //
+  // One pagoda icon per floor, tinted to whoever built it, stacked bottom to
+  // top and overlapping like real roof tiers — so the tower literally grows
+  // upward as the game goes on, and you can see at a glance who owns how much
+  // of it. Always the left edge of every island, always growing from the same
+  // baseline, so nothing it does can shift the workers or the spec rail.
+  //
+  // Only drawn once a floor exists: an island with no tower has no pagoda, and
+  // twelve empty towers would be twelve things to read past.
+  const floors = island.pagoda ? island.pagoda.floors : [];
+  const sorinCapped = !!(island.pagoda && island.pagoda.sorinCapped);
+
+  if (floors.length > 0) {
+    // Height alone does not make a festival legal (§5.4 also wants bridges, a
+    // worker and the majority) so this says "tall enough", not "ready".
+    const tallEnough = spec ? floors.length >= spec.minFestivalHeight : false;
+    const heightState = sorinCapped
+      ? 'ff-island-height--sealed'
+      : (tallEnough ? 'ff-island-height--met' : '');
+    const heightNote = sorinCapped
+      ? 'sealed with a Sōrin — this island has already had its festival'
+      : (spec
+        ? (tallEnough
+          ? `tall enough for a festival here (needs ${spec.minFestivalHeight})`
+          : `${spec.minFestivalHeight - floors.length} more floor${spec.minFestivalHeight - floors.length === 1 ? '' : 's'} before a festival is possible here`)
+        : '');
+
+    const owners = floors
+      .map(floor => gameState.players[floor.playerId].name)
+      .join(', ');
+
+    // The keyline that separates a floor from the art behind it. Scaled with
+    // the island so it stays a visible edge on a big board and never swells
+    // into a blob on a small one.
+    const outlinePx = Math.max(1, sizePx * 0.009).toFixed(2);
+
+    html += `
+      <div class="ff-island-pagoda" style="
+        left: ${px(0.02)}; bottom: ${px(0.05)}; width: ${px(0.20)};
+        --floor-outline: ${outlinePx}px;
+      " title="Pagoda: ${floors.length} floor${floors.length === 1 ? '' : 's'} (${owners}) — ${heightNote}">
+    `;
+
+    if (sorinCapped) {
+      html += `<div class="ff-island-sorin" style="font-size: ${px(0.11)};">★</div>`;
+    }
+
+    // Top floor first in the DOM, so the stack is written the way it is read.
+    // Each tier overlaps the one below it, and carries a higher z-index, so
+    // the upper roofs sit in front exactly as they would on a real pagoda.
+    for (let index = floors.length - 1; index >= 0; index--) {
+      const player = gameState.players[floors[index].playerId];
+      const isGroundFloor = index === 0;
+      html += `
+        <span class="ff-island-pagoda-floor"
+              title="Floor ${index + 1} — ${player.name}"
+              style="
+                width: ${px(0.135)};
+                height: ${px(0.18)};
+                background-color: var(--player-${player.color});
+                z-index: ${index + 2};
+                ${isGroundFloor ? '' : `margin-bottom: ${px(-0.062)};`}
+              "></span>
+      `;
+    }
+
+    html += `
+      <span class="ff-island-height ${heightState}" style="font-size: ${px(0.095)};">
+        ${floors.length}
+      </span>
+    `;
+
+    html += '</div>';
+  }
+
+  // --- Plaza: the workers standing on the island ----------------------------
+  // The paintings all leave their middle clear, so the pieces land on open
+  // ground. A soft vignette (no hard edge) lifts them off the stonework.
+  // It clears the pagoda tower on the left and the spec rail on the right, so
+  // a tower growing to five floors never pushes a worker out of place.
+  const plazaLeft = spec ? 0.24 : 0.06;
+  const plazaRight = spec ? 0.71 : 0.94;
+  html += `
+    <div class="ff-island-plaza" style="
+      left: ${px(plazaLeft)}; top: ${px(0.24)};
+      width: ${px(plazaRight - plazaLeft)}; height: ${px(0.64)};
+      padding: ${px(0.02)};
+    ">
+  `;
+
+  // Workers, wrapped to fill the plaza.
+  //
+  // An island can legitimately hold MORE than its cap: a `recruit` pagoda
+  // reward puts its workers on the island whether there is room or not (see
+  // awardPagodaTileReward in game.js), and nothing evicts them. So the crowd
+  // has no fixed upper bound, and the meeples shrink to keep every one of them
+  // on the island rather than quietly clipping the ones that do not fit.
+  const workerArray = [];
+  for (const playerId in island.workers) {
+    const count = island.workers[playerId] || 0;
+    for (let i = 0; i < count; i++) workerArray.push(parseInt(playerId, 10));
+  }
+
+  const workerScale = workerArray.length <= 4 ? 0.155
+    : (workerArray.length <= 6 ? 0.14
+      : (workerArray.length <= 9 ? 0.115 : 0.095));
+
+  html += `<div class="ff-island-workers" style="gap: ${px(0.012)};">`;
+  for (const playerId of workerArray) {
+    const player = gameState.players[playerId];
+    html += `
+      <img src="images/icons/worker_${player.color}.png"
+           alt="${player.name} worker"
+           title="${player.name}"
+           class="ff-island-worker"
+           style="width: ${px(workerScale)}; height: ${px(workerScale)};" />
+    `;
+  }
+  html += '</div>';
+
+  // How full the island is. Only worth saying once somebody is standing here —
+  // an empty island is self-evidently empty, and a "0/6" on every tile is just
+  // twelve more numbers to read past. The cap is in the name chip's tooltip.
+  // Starter islands are uncapped (§5.3), so they show a plain count.
+  const cap = spec ? spec.workerCap : null;
+  if (workerArray.length > 0) {
+    const full = cap !== null && workerArray.length >= cap;
+    const over = cap !== null && workerArray.length > cap;
+    // Over-cap is a legal position, not a glitch — a `recruit` pagoda reward
+    // seats its workers whether or not there is room. Say so, or the number
+    // reads as a bug.
+    const occupancyNote = cap
+      ? (over
+        ? `${workerArray.length} workers on an island with ${cap} spaces — legal: `
+          + 'a pagoda reward seats its workers whether or not there is room, and '
+          + 'they stay until they walk off'
+        : `${workerArray.length} of ${cap} worker spaces used (all players)`)
+      : `${workerArray.length} workers — start islands have no limit`;
+    html += `
+      <div class="ff-island-occupancy ${full ? 'ff-island-occupancy--full' : ''}"
+           style="font-size: ${px(0.095)}; padding: 0 ${px(0.03)}; border-radius: ${px(0.05)};"
+           title="${occupancyNote}">
+        ${workerArray.length}${cap ? `/${cap}` : ''}
+      </div>
+    `;
+  }
+
+  html += '</div>';
+
+  return html;
+}
+
 // New simpler renderBoard using individual island images
 function renderBoardSimple(gameState, svgContainer) {
   const board = gameState.board;
@@ -1281,9 +1750,6 @@ function renderBoardSimple(gameState, svgContainer) {
   // Calculate actual board dimensions in pixels
   const boardWidthPx = board.gridWidth * cellSizePixels;
   const boardHeightPx = board.gridHeight * cellSizePixels;
-
-  // Islands occupy 3×3 grid cells
-  const ISLAND_GRID_SIZE = 3;
 
   // Create board container with pixel-based sizing
   // Use max-width/max-height to prevent overflow while targeting calculated size
@@ -1340,29 +1806,30 @@ function renderBoardSimple(gameState, svgContainer) {
   console.log(`[renderBoardSimple] Cell size: ${cellSizePixels.toFixed(2)}px, Board dims: ${boardWidthPx.toFixed(0)}×${boardHeightPx.toFixed(0)}px, Container: ${containerWidth}×${containerHeight}px`);
   console.log(`[renderBoardSimple] Debug - corner cells:`, debugCells);
 
-  // Render island images: each island is 3×3 grid cells (square)
+  // Render island art: each island is 3×3 grid cells (square).
+  //
+  // The art is drawn slightly oversized (ISLAND_ART_BLEED) and centred on the
+  // block, because each painting carries a margin of open water around its
+  // shore. Oversizing lines the SHORE up with the 3×3 block instead of the
+  // image edge, so bridges meet land rather than stopping in the sea.
   for (const islandDef of board.islands) {
     const island = gameState.islands[islandDef.id];
-    const xPx = island.x * cellSizePixels;
-    const yPx = island.y * cellSizePixels;
     const sizePx = ISLAND_GRID_SIZE * cellSizePixels;
-
-    const imagePath = `images/${island.tile.image}`;
+    const artPx = sizePx * ISLAND_ART_BLEED;
+    const bleedPx = (artPx - sizePx) / 2;
+    const xPx = island.x * cellSizePixels - bleedPx;
+    const yPx = island.y * cellSizePixels - bleedPx;
 
     html += `
-      <img src="${imagePath}"
-           alt="${island.id}"
+      <img class="ff-island-art"
+           src="${islandArtFor(island)}"
+           alt="${getIslandName(island.id)}"
            style="
-             position: absolute;
              left: ${xPx}px;
              top: ${yPx}px;
-             width: ${sizePx}px;
-             height: ${sizePx}px;
-             object-fit: cover;
-             object-position: center;
-             pointer-events: none;
-             image-rendering: pixelated;
-             z-index: 1;
+             width: ${artPx}px;
+             height: ${artPx}px;
+             filter: drop-shadow(0 ${(cellSizePixels * 0.05).toFixed(1)}px ${(cellSizePixels * 0.12).toFixed(1)}px rgba(2, 12, 28, 0.55));
            " />
     `;
   }
@@ -1439,12 +1906,13 @@ function renderBoardSimple(gameState, svgContainer) {
     const adjacentIslands = getAdjacentIslands(gameState, sourceIsland);
     selectableIslands = new Set(adjacentIslands);
   } else if (currentActionMode === 'bridge') {
-    // Bridge mode: waiting for source island - only show islands with current player's workers
+    // Bridge mode: waiting for source island — the islands you stand on. Mint,
+    // because this is a "start from one of yours" pick, not a placement.
     for (const islandDef of board.islands) {
       const workerCount = gameState.islands[islandDef.id].workers[currentPlayer.id] || 0;
       if (workerCount > 0) {
         selectableIslands.add(islandDef.id);
-        // Don't add to islandsWithWorkers for bridge mode - we want selectable class, not has-worker
+        islandsWithWorkers.add(islandDef.id);
       }
     }
   } else if (currentActionMode === 'move3') {
@@ -1464,18 +1932,24 @@ function renderBoardSimple(gameState, svgContainer) {
       }
     }
   } else if (currentActionMode === 'recruit') {
+    // A recruit is a PLACEMENT — lime, the same as building. Mint here read as
+    // "your workers are here", which is exactly the leftover-highlight
+    // impression the recruit prompt has to avoid.
     for (const islandId of (recruitData.legalIslands || [])) {
       selectableIslands.add(islandId);
-      islandsWithWorkers.add(islandId);
     }
   } else if (currentActionMode === 'pagoda') {
-    // B4 — a pagoda may NEVER be built on a start island (§5.2). Starters are
-    // rendered as illegal rather than simply inert, so a click explains itself.
+    // Only islands where a floor can ACTUALLY go light up (§5.2: your worker
+    // must stand there, height < 5, no Sōrin, never a starter). An island you
+    // are standing on but cannot build on is marked illegal, so the click
+    // explains itself; the rest simply stay dark.
     for (const islandDef of board.islands) {
-      if (gameState.islands[islandDef.id].isStarter) {
-        illegalIslands.add(islandDef.id);
-      } else {
+      const islandState = gameState.islands[islandDef.id];
+      const blocked = getPagodaBlockReason(gameState, islandDef.id, currentPlayer.id);
+      if (!blocked) {
         selectableIslands.add(islandDef.id);
+      } else if ((islandState.workers[currentPlayer.id] || 0) > 0) {
+        illegalIslands.add(islandDef.id);
       }
     }
   } else if (currentActionMode === 'festival') {
@@ -1493,12 +1967,8 @@ function renderBoardSimple(gameState, svgContainer) {
   // Every other mode (publicGoal, privateGoal, crow, fish, bridgeMovement) is
   // driven from a panel, not from the board — deliberately no island targets.
 
-  // Calculate sizing based on cell size for responsive scaling
-  const floorSize = Math.max(8, Math.min(14, cellSizePixels * 0.22));
-  const floorHeight = Math.round(floorSize * 0.55);
-  const workerSize = Math.max(24, Math.min(39, cellSizePixels * 0.60));
-  const sorinSize = Math.round(floorSize * 1.3);
-
+  // Piece sizes are worked out per island inside renderIslandInfoHtml(), as
+  // fractions of the island's own size, so everything scales with the board.
   for (const islandDef of board.islands) {
     const island = gameState.islands[islandDef.id];
     const xPx = island.x * cellSizePixels;
@@ -1514,6 +1984,10 @@ function renderBoardSimple(gameState, svgContainer) {
       }
     } else if (illegalIslands.has(island.id)) {
       islandClass = 'ff-island-overlay--illegal';
+    } else if ((selectableIslands.size > 0 || illegalIslands.size > 0) && sourceIsland !== island.id) {
+      // While a choice is open, islands that take no part in it sink into the
+      // night — contrast does as much work as the highlight itself.
+      islandClass = 'ff-island-overlay--dimmed';
     }
     if (sourceIsland === island.id) {
       islandClass += ' ff-island-overlay--source';
@@ -1537,7 +2011,6 @@ function renderBoardSimple(gameState, svgContainer) {
     if (currentActionMode === 'move3') {
       const destination = (move3Data.destinations || {})[island.id];
       const blocked = (move3Data.blocked || {})[island.id];
-      const delta = (move3Data.deltas || {})[island.id] || 0;
 
       if (island.id === move3Data.sourceIslandId) {
         html += `<div class="ff-move-badge ff-move-badge--source">MOVING FROM</div>`;
@@ -1551,93 +2024,24 @@ function renderBoardSimple(gameState, svgContainer) {
         html += `<div class="ff-move-badge ff-move-badge--blocked" data-blocked="${blocked.reason}">${label}</div>`;
       }
 
-      if (delta !== 0) {
-        html += `<div class="ff-move-delta">${delta > 0 ? '+' : ''}${delta}</div>`;
-      }
     }
 
-    // Bottom zone container (40% height) for pagoda and workers
-    const bottomZoneTop = sizePx * 0.6;
-    const bottomZoneHeight = sizePx * 0.4;
-
-    html += `<div style="position: absolute; left: 0; top: ${bottomZoneTop}px; width: 100%; height: ${bottomZoneHeight}px; display: flex; gap: 4px; padding: 4px; box-sizing: border-box;">`;
-
-    // Pagoda tower (left side, ~30% width)
-    const pagodaWidth = sizePx * 0.3;
-    html += `<div style="flex: 0 0 ${pagodaWidth}px; display: flex; flex-direction: column-reverse; align-items: center; justify-content: flex-end; gap: 1px;">`;
-
-    // Render pagoda floors from bottom to top (visually)
-    if (island.pagoda.floors.length > 0) {
-      for (const floor of island.pagoda.floors) {
-        const playerColor = gameState.players[floor.playerId].color;
-        html += `
-          <div style="
-            width: ${floorSize}px;
-            height: ${floorHeight}px;
-            background: var(--player-${playerColor});
-            border: 1px solid rgba(0,0,0,0.4);
-          "></div>
-        `;
-      }
-
-      // Sorin cap above the topmost floor
-      if (island.pagoda.sorinCapped) {
-        html += `
-          <div style="
-            font-size: ${sorinSize}px;
-            color: var(--gold);
-            line-height: 1;
-            margin-top: 2px;
-            text-shadow: 0 0 2px rgba(0,0,0,0.5);
-          ">★</div>
-        `;
-      }
-    }
-
-    html += `</div>`;
-
-    // Worker cluster (right side, ~60% width)
-    const workerWidth = sizePx * 0.6;
-    html += `<div style="flex: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 2px;">`;
-
-    // Expand workers: { playerId: count } → flat array
-    const workerArray = [];
-    for (const playerId in island.workers) {
-      const count = island.workers[playerId] || 0;
-      for (let i = 0; i < count; i++) {
-        workerArray.push(parseInt(playerId));
-      }
-    }
-
-    // Render worker icons
-    for (const playerId of workerArray) {
-      const playerColor = gameState.players[playerId].color;
-      html += `
-        <img src="images/worker_${playerColor}.png"
-             alt="Worker"
-             style="
-               width: ${workerSize}px;
-               height: ${workerSize}px;
-               flex-shrink: 0;
-               object-fit: contain;
-               object-position: center;
-               image-rendering: pixelated;
-             " />
-      `;
-    }
-
-    html += `</div></div>`;
+    // Name chip, spec rail and the plaza of live pieces — everything the old
+    // printed tile art used to carry, now drawn over the blank `fancy` art.
+    html += renderIslandInfoHtml(gameState, island, sizePx);
 
     html += `</div>`;
   }
 
-  // Render bridge cells with icons
+  // Render bridge cells with icons. The art is a horizontal arch, so a bridge
+  // running north-south is turned a quarter turn to actually span its water.
   for (const bridge of gameState.bridges) {
     const player = gameState.players[bridge.ownerId];
     const cells = bridge.cells || [];
 
     // Get color tint filter for this player
     const tintFilter = getPlayerColorTintFilter(player.color);
+    const rotation = isVerticalBridge(gameState, bridge) ? 'transform: rotate(90deg);' : '';
 
     for (const cell of cells) {
       const xPx = cell.x * cellSizePixels;
@@ -1657,7 +2061,7 @@ function renderBoardSimple(gameState, svgContainer) {
                pointer-events: none;
                z-index: 2;
                filter: ${tintFilter};
-               opacity: 0.95;
+               ${rotation}
              " />
       `;
     }
@@ -1670,16 +2074,26 @@ function renderBoardSimple(gameState, svgContainer) {
       const startingLocations = getStartingLocations(sourceIsland);
 
       for (const loc of startingLocations) {
-        const isValid = isValidStartingLocation(gameState, actionModeData.fromIslandId, loc);
-        if (!isValid) continue; // Only render valid locations
+        const route = describeStartingLocation(gameState, actionModeData.fromIslandId, loc);
+        if (!route.legal) continue; // No bridge can run this way at all
 
         const xPx = loc.x * cellSizePixels + cellSizePixels * 0.5;
         const yPx = loc.y * cellSizePixels + cellSizePixels * 0.5;
 
         const locSizePx = cellSizePixels * 0.6;
+        // The marker previews the bridge it would start, so it faces the way
+        // that bridge will run: top/bottom edges send it north-south.
+        const locRotation = (loc.side === 'top' || loc.side === 'bottom')
+          ? 'transform: rotate(90deg);'
+          : '';
+        const priceLabel = `${route.cost} coin${route.cost === 1 ? '' : 's'}`;
         html += `
-          <div class="ff-starting-location"
+          <div class="ff-starting-location ${route.affordable ? '' : 'ff-starting-location--unaffordable'}"
                data-location-index="${startingLocations.indexOf(loc)}"
+               data-affordable="${route.affordable ? '1' : '0'}"
+               title="${route.affordable
+                 ? `Build a bridge to ${getIslandName(route.destination)} — ${priceLabel} and ${route.cost} bridge token${route.cost === 1 ? '' : 's'}`
+                 : route.reason}"
                style="
                  position: absolute;
                  left: ${xPx - locSizePx / 2}px;
@@ -1691,7 +2105,7 @@ function renderBoardSimple(gameState, svgContainer) {
                  display: flex;
                  align-items: center;
                  justify-content: center;
-                 animation: ff-pulse-bridge 1.5s ease-in-out infinite;
+                 ${route.affordable ? 'animation: ff-pulse-bridge 1.5s ease-in-out infinite;' : ''}
                ">
             <img src="images/bridge.png"
                  alt="Bridge starting location"
@@ -1700,7 +2114,9 @@ function renderBoardSimple(gameState, svgContainer) {
                    height: 100%;
                    object-fit: contain;
                    filter: drop-shadow(0 0 4px rgba(255, 200, 0, 0.8));
+                   ${locRotation}
                  " />
+            <span class="ff-starting-location-cost">${route.cost}</span>
           </div>
         `;
       }
@@ -1753,7 +2169,7 @@ function renderBoardSimple(gameState, svgContainer) {
         <div style="display: flex; gap: 30px; align-items: center; justify-content: space-around;">
           <!-- From island -->
           <div style="text-align: center;">
-            <div style="color: var(--text); font-weight: bold; margin-bottom: 15px; font-size: 14px;">${bridgeMovementData.fromIslandId}</div>
+            <div style="color: var(--text); font-weight: bold; margin-bottom: 15px; font-size: 14px;">${getIslandName(bridgeMovementData.fromIslandId)}</div>
             <div style="background: var(--bg-dark); padding: 15px 20px; border-radius: 4px; border: 1px solid var(--copper); min-width: 80px;">
               <div style="color: var(--cream); font-size: 24px; font-weight: bold;">${fromWorkerCount}</div>
               <div style="color: var(--copper); font-size: 11px; margin-top: 5px;">Workers</div>
@@ -1770,7 +2186,7 @@ function renderBoardSimple(gameState, svgContainer) {
 
           <!-- To island -->
           <div style="text-align: center;">
-            <div style="color: var(--text); font-weight: bold; margin-bottom: 15px; font-size: 14px;">${bridgeMovementData.toIslandId}</div>
+            <div style="color: var(--text); font-weight: bold; margin-bottom: 15px; font-size: 14px;">${getIslandName(bridgeMovementData.toIslandId)}</div>
             <div style="background: var(--bg-dark); padding: 15px 20px; border-radius: 4px; border: 1px solid var(--copper); min-width: 80px;">
               <div style="color: var(--cream); font-size: 24px; font-weight: bold;">${toWorkerCount}</div>
               <div style="color: var(--copper); font-size: 11px; margin-top: 5px;">Workers</div>
@@ -1812,6 +2228,16 @@ function renderBoardSimple(gameState, svgContainer) {
         const locIndex = parseInt(e.currentTarget.dataset.locationIndex);
         const startingLocation = startingLocations[locIndex];
 
+        // A route the player cannot pay for is still shown, so clicking it has
+        // to say why rather than do nothing (B4). The engine would refuse it
+        // anyway; this just names the shortfall instead of throwing.
+        if (e.currentTarget.dataset.affordable === '0') {
+          const route = describeStartingLocation(
+            gameState, actionModeData.fromIslandId, startingLocation);
+          alert(`You cannot build this bridge yet.\n\n${route.reason}`);
+          return;
+        }
+
         svgContainer._onPlayerAction({
           type: 'selectStartingLocation',
           startingLocation: startingLocation,
@@ -1851,7 +2277,7 @@ function renderBoardSimple(gameState, svgContainer) {
  *
  * B10: deliberately independent of what is already built. Up to 3 bridges may
  * share a connection, so a neighbour stays a legal bridge target while free
- * lanes remain — `isValidStartingLocation()` below is what rules a lane out,
+ * lanes remain — `describeStartingLocation()` below is what rules a lane out,
  * by checking that specific starting cell and its path, not the connection.
  */
 function getAdjacentIslands(gameState, islandId) {
@@ -1864,6 +2290,35 @@ function getAdjacentIslands(gameState, islandId) {
     }
   }
   return adjacent;
+}
+
+/**
+ * Does this bridge run north-south? Two cells settle it outright; a one-cell
+ * bridge has to ask the connection, since a single cell has no direction of
+ * its own.
+ *
+ * Islands are NOT axis-aligned on these boards — A (0,5) and B (1,9) are joined
+ * by a vertical connection despite sitting a column apart — so comparing the
+ * anchors' x is wrong. What makes a connection vertical is that the two 3×3
+ * footprints do not overlap vertically: one island is wholly above the other.
+ *
+ * Anything unresolvable is treated as horizontal, the art's own orientation, so
+ * an unknown bridge draws exactly as it always did.
+ */
+function isVerticalBridge(gameState, bridge) {
+  const cells = bridge.cells || [];
+  if (cells.length >= 2) {
+    return cells[0].x === cells[1].x;
+  }
+
+  const conn = (gameState.board.connections || []).find(c => c.id === bridge.connectionId);
+  if (!conn) return false;
+
+  const from = gameState.islands[conn.from];
+  const to = gameState.islands[conn.to];
+  if (!from || !to) return false;
+
+  return from.y + ISLAND_GRID_SIZE <= to.y || to.y + ISLAND_GRID_SIZE <= from.y;
 }
 
 function getStartingLocations(island) {
@@ -1889,19 +2344,29 @@ function getStartingLocations(island) {
   ];
 }
 
-function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
-  // Check if a bridge can be built from this starting location
-  // It's valid if:
-  // 1. It reaches another island via a valid board connection
-  // 2. No existing bridge cells block the path
-  // 3. No other bridge uses this starting location
-  // 4. Player has enough coins (each cell costs $1)
-  //
-  // B10: note what is NOT checked — whether the connection already carries a
-  // bridge. Up to 3 may share one, so a second and third lane are offered as
-  // long as their own cells are clear. The engine rejects the 4th.
+/**
+ * What would happen if a bridge started from this edge cell?
+ *
+ * Returns { legal, affordable, cost, destination, reason }.
+ *
+ * The two halves are deliberately separate. A route is LEGAL when the board
+ * allows a bridge there at all — it runs in a straight line to a connected
+ * neighbour and no existing bridge is in the way. Whether the player can pay
+ * for it is a different question, and it used to be folded into the same
+ * boolean: one cell short of the price and the marker simply vanished, with
+ * nothing to say why. That reads as a missing feature rather than a shortfall.
+ * Every legal route is now drawn; an unaffordable one is drawn dimmed and says
+ * what it would cost. Same reasoning as the --illegal island state (B4): the
+ * player deserves the reason rather than a click that does nothing.
+ *
+ * B10: note what is NOT checked — whether the connection already carries a
+ * bridge. Up to 3 may share one, so a second and third lane are offered as
+ * long as their own cells are clear. The engine rejects the 4th.
+ */
+function describeStartingLocation(gameState, sourceIslandId, startingLocation) {
+  const NOT_A_ROUTE = { legal: false, affordable: false, cost: 0, destination: null, reason: null };
   const sourceIsland = gameState.board.islands.find(i => i.id === sourceIslandId);
-  if (!sourceIsland) return false;
+  if (!sourceIsland) return NOT_A_ROUTE;
 
   const currentPlayer = gameState.players[gameState.currentPlayerIndex];
   const { x, y, side } = startingLocation;
@@ -1917,7 +2382,7 @@ function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
     if (bridge.cells && bridge.cells.length > 0) {
       const firstCell = bridge.cells[0];
       if (firstCell.x === x && firstCell.y === y) {
-        return false; // Starting location already in use
+        return NOT_A_ROUTE; // Starting location already in use
       }
     }
   }
@@ -1945,6 +2410,7 @@ function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
   visited.add(`${currentX},${currentY}`);
   let reachesIsland = false;
   let foundConnection = false;
+  let destination = null;
 
   while (true) {
     currentX += dx;
@@ -1956,25 +2422,32 @@ function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
 
     // Check if this cell is blocked by an existing bridge
     if (occupiedCells.has(key)) {
-      return false; // Path is blocked
+      return NOT_A_ROUTE; // Path is blocked
     }
 
-    // Check if we've reached another island
-    let hitIsland = false;
+    // The FIRST island this line meets is where the bridge ends, full stop.
+    //
+    // This used to only stop on an island the source is CONNECTED to, and walk
+    // straight through any other island in the way. That made the renderer
+    // offer starting cells whose bridge tunnelled under an intervening island
+    // to reach a connected one beyond it — and it disagreed with main.js's
+    // findDestinationIslandFromStartingLocation(), which always stopped at the
+    // first island, so those cells resolved to a connection that did not exist
+    // and the click died in an alert. A bridge is a straight run of open water
+    // between two neighbours; land ends it, whoever owns that land.
     for (const island of gameState.board.islands) {
       const { x: ix, y: iy } = island;
       if (currentX >= ix && currentX < ix + 3 && currentY >= iy && currentY < iy + 3) {
         if (island.id !== sourceIslandId) {
-          // Check if a connection exists between source and destination
-          const hasConnection = gameState.board.connections.some(
+          reachesIsland = true;
+          destination = island.id;
+          // ...and it is only a legal bridge if the board says these two
+          // islands are neighbours.
+          foundConnection = gameState.board.connections.some(
             c => (c.from === sourceIslandId && c.to === island.id) ||
                  (c.from === island.id && c.to === sourceIslandId)
           );
-          if (hasConnection) {
-            reachesIsland = true;
-            foundConnection = true;
-            hitIsland = true;
-          }
+          break;
         }
       }
     }
@@ -1988,18 +2461,39 @@ function isValidStartingLocation(gameState, sourceIslandId, startingLocation) {
     if (Math.abs(currentX) > 50 || Math.abs(currentY) > 50) break;
   }
 
-  // Check if player has enough resources for this bridge (1 token and 1 coin per cell)
-  const bridgeCost = pathCells.length;
+  if (!foundConnection) return NOT_A_ROUTE;
 
-  if (currentPlayer.bridgeTokensRemaining < bridgeCost) {
-    return false; // Not enough bridge tokens
+  // The route exists. Price it (§5.1: 1 bridge token and 1 coin per water
+  // cell) and report a shortfall rather than hiding the route over it.
+  const cost = pathCells.length;
+  let reason = null;
+  if (currentPlayer.bridgeTokensRemaining < cost) {
+    reason = `${getIslandName(destination)} is ${cost} water space${cost === 1 ? '' : 's'} away — `
+      + `that needs ${cost} bridge tokens and you have ${currentPlayer.bridgeTokensRemaining}.`;
+  } else if (currentPlayer.coins < cost) {
+    reason = `${getIslandName(destination)} is ${cost} water space${cost === 1 ? '' : 's'} away — `
+      + `that costs ${cost} coins and you have ${currentPlayer.coins}.`;
   }
 
-  if (currentPlayer.coins < bridgeCost) {
-    return false; // Not enough coins
-  }
+  return { legal: true, affordable: reason === null, cost, destination, reason };
+}
 
-  return foundConnection;
+/**
+ * The badge next to a player's name: who is playing that seat.
+ *
+ * The difficulty names match the setup screen's buttons ("Easy Bot" / "Hard
+ * Bot") so the badge answers the question the setup screen asked. Anything
+ * other than 'easy' is the heuristic bot — that is exactly the split
+ * autoPlayGame() makes when it picks which bot to run.
+ */
+function describeSeat(player) {
+  if (player.isHuman) {
+    return { kind: 'human', label: 'Human', title: 'Played by a person' };
+  }
+  if (player.aiDifficulty === 'easy' || player.aiDifficulty === 'spectator') {
+    return { kind: 'easy', label: 'Easy Bot', title: 'AI opponent — plays random legal moves' };
+  }
+  return { kind: 'hard', label: 'Hard Bot', title: 'AI opponent — weighs each move before playing' };
 }
 
 function renderLeftPanel(gameState, container) {
@@ -2018,14 +2512,14 @@ function renderLeftPanel(gameState, container) {
         title: 'Victory points' },
       { key: 'coins',   label: 'Coins',   icon: 'coin', value: player.coins,
         title: 'Coins in hand' },
-      { key: 'fish',    label: 'Fish',    icon: 'fish', value: player.fish,
-        title: 'Lucky Fish tokens' },
-      { key: 'workers', label: 'Workers', icon: `worker_${player.color}`, value: player.workersInPersonalSupply,
-        title: 'Workers in personal supply' },
-      { key: 'bridges', label: 'Bridges', icon: 'bridge', value: player.bridgeTokensRemaining,
-        title: 'Bridge tokens remaining' },
       { key: 'pagoda',  label: 'Pagoda',  icon: 'pagoda', value: player.pagodaFloorsRemaining,
         title: 'Pagoda floors remaining' },
+      { key: 'bridges', label: 'Bridges', icon: 'bridge', value: player.bridgeTokensRemaining,
+        title: 'Bridge tokens remaining' },
+      { key: 'workers', label: 'Workers', icon: `worker_${player.color}`, value: player.workersInPersonalSupply,
+        title: 'Workers in personal supply' },
+      { key: 'fish',    label: 'Fish',    icon: 'fish', value: player.fish,
+        title: 'Lucky Fish tokens' },
     ];
 
     const statCells = stats.map(stat => `
@@ -2036,12 +2530,19 @@ function renderLeftPanel(gameState, container) {
       </div>
     `).join('');
 
+    // Who is driving this seat. A bot also says how hard it plays, because
+    // "Player 2 took that" reads very differently against a random bot than
+    // against the heuristic one.
+    const seat = describeSeat(player);
+
     html += `
       <div class="ff-player-panel ${activeClass}"
            style="--player-accent: var(--player-${player.color});
                   --player-tint: var(--player-${player.color}-tint);">
         <h4 style="color: var(--player-${player.color});">
-          ${player.name}${isActive ? '<span class="ff-player-turn-tag">on turn</span>' : ''}
+          ${player.name}
+          <span class="ff-player-seat ff-player-seat--${seat.kind}" title="${seat.title}">${seat.label}</span>
+          ${isActive ? '<span class="ff-player-turn-tag">on turn</span>' : ''}
         </h4>
         <div class="ff-player-stats">${statCells}</div>
       </div>
@@ -2052,18 +2553,44 @@ function renderLeftPanel(gameState, container) {
   container.innerHTML = html;
 }
 
+/**
+ * Repaint a bridge in its owner's colour.
+ *
+ * Hue-rotating the art directly was the old approach and it could never work:
+ * the bridge is painted in low-saturation browns and tans, and rotating the hue
+ * of a near-grey leaves a near-grey. Six owners came out as six muddy browns.
+ *
+ * So the art is first flattened to grayscale, then re-tinted from scratch:
+ * `sepia` lays down a known monochrome base (hue ~36°), `saturate` makes it
+ * vivid, and `hue-rotate` carries it from 36° to the owner's own hue. The arch's
+ * light and shade survive because all of that rides on the original luminance.
+ *
+ * Hue alone would not separate red / orange / yellow at this size, so each
+ * owner also gets its own brightness — deep red, mid orange, bright gold. Blue
+ * is deliberately the darkest of the six: it is the one colour the blue water
+ * would otherwise swallow. The white rim then lifts every bridge off the water,
+ * and the drop shadow keeps it sitting on the board rather than floating.
+ */
 function getPlayerColorTintFilter(playerColor) {
-  // Map player colors to CSS filter combinations for tinting bridge cells
-  const colorFilters = {
-    red:    'hue-rotate(0deg) saturate(1.2) brightness(0.95)',
-    blue:   'hue-rotate(220deg) saturate(1.2) brightness(0.85)',
-    green:  'hue-rotate(130deg) saturate(1.2) brightness(0.90)',
-    yellow: 'hue-rotate(50deg) saturate(1.3) brightness(0.95)',
-    purple: 'hue-rotate(280deg) saturate(1.2) brightness(0.85)',
-    orange: 'hue-rotate(30deg) saturate(1.3) brightness(0.95)',
+  //                  hue°  saturate  brightness  contrast
+  const tints = {
+    red:    [4,    9,  0.90, 1.20],
+    orange: [28,  10,  1.05, 1.20],
+    yellow: [52,  10,  1.30, 1.20],
+    green:  [146,  9,  0.95, 1.20],
+    blue:   [225, 10,  0.55, 1.45],
+    purple: [276,  9,  0.72, 1.30],
   };
 
-  return colorFilters[playerColor] || 'saturate(1.1) brightness(0.9)';
+  const rim = 'drop-shadow(0 0 1.5px rgba(255, 255, 255, 0.9)) '
+    + 'drop-shadow(0 2px 3px rgba(0, 0, 0, 0.75))';
+
+  const tint = tints[playerColor];
+  if (!tint) return `saturate(1.1) brightness(0.9) ${rim}`;
+
+  const [hue, saturate, brightness, contrast] = tint;
+  return `grayscale(1) sepia(1) saturate(${saturate}) hue-rotate(${hue - 36}deg) `
+    + `brightness(${brightness}) contrast(${contrast}) ${rim}`;
 }
 
 function renderRightPanel(gameState, container, onPlayerAction) {
@@ -2261,6 +2788,139 @@ function renderGoalZone(gameState) {
   // so it lives beside the Lucky Fish button in the action column instead.
 
   return html;
+}
+
+/**
+ * The festival scoring breakdown (§6).
+ *
+ * A festival is the biggest single scoring event in the game and it pays FOUR
+ * different ways at once — every player's pieces, the caller's firefly bonus,
+ * the Sorin seal and the fish return. Watching three numbers jump with no
+ * explanation is the fastest way to lose a player's trust in the scoring, so
+ * this lays out the arithmetic exactly as the engine performed it.
+ *
+ * `result` is what holdFestival() returned; nothing here recomputes a rule.
+ */
+export function showFestivalScoreModal(result, onDismiss) {
+  const host = document.getElementById('festivalModal');
+  if (!host || !result) {
+    if (onDismiss) onDismiss();
+    return;
+  }
+
+  const { firefly } = result;
+  const vp = result.vpPerPiece;
+
+  // Each piece type gets its own column: the count, the sum that produced its
+  // points, and the points. Three separate columns rather than one "pieces"
+  // sentence, so the reason a player scored what they did is readable at a
+  // glance instead of parsed out of prose.
+  const pieceCell = (count) => count
+    ? `<span class="ff-fest-calc">${count} × ${vp}</span><strong>${count * vp}</strong>`
+    : '<span class="ff-fest-none">—</span>';
+
+  const rows = result.players
+    .slice()
+    .sort((a, b) => b.totalVP - a.totalVP)
+    .map(row => {
+      const isCaller = row.id === result.callerId;
+
+      return `
+        <tr class="${row.totalVP > 0 ? '' : 'ff-fest-row--blank'}">
+          <td class="ff-fest-player">
+            <span class="ff-fest-dot" style="background: var(--player-${row.color});"></span>
+            ${row.name}${isCaller ? '<span class="ff-fest-caller">called it</span>' : ''}
+          </td>
+          <td class="ff-fest-num">${pieceCell(row.floors)}</td>
+          <td class="ff-fest-num">${pieceCell(row.bridges)}</td>
+          <td class="ff-fest-num">${pieceCell(row.workers)}</td>
+          <td class="ff-fest-num">${isCaller && row.fireflyVP
+            ? `<strong>${row.fireflyVP}</strong>`
+            : '<span class="ff-fest-none">—</span>'}</td>
+          <td class="ff-fest-num ff-fest-total"><strong>${row.totalVP > 0 ? '+' : ''}${row.totalVP}</strong></td>
+        </tr>
+      `;
+    }).join('');
+
+  const fishBack = result.players.filter(r => r.fishReturned).map(r => r.name);
+
+  host.style.display = 'flex';
+  host.innerHTML = `
+    <div class="ff-festival-card">
+      <div class="ff-festival-head">
+        <img class="ff-festival-icon" src="images/action_festival.png" alt="" />
+        <div>
+          <h2 class="ff-festival-title">Festival on ${getIslandName(result.islandId)}</h2>
+          <div class="ff-festival-sub">
+            ${result.callerName} called it ·
+            ${result.size} island, ${result.vpPerPiece} VP per piece ·
+            pagoda ${result.pagodaHeight} floor${result.pagodaHeight === 1 ? '' : 's'} ·
+            bridged to ${result.bridgeCount} island${result.bridgeCount === 1 ? '' : 's'}
+          </div>
+        </div>
+      </div>
+
+      <table class="ff-festival-table">
+        <thead>
+          <tr>
+            <th>Player</th>
+            <th class="ff-fest-col">
+              <img src="images/icons/pagoda.png" alt="" /><span>Pagoda</span>
+            </th>
+            <th class="ff-fest-col">
+              <img src="images/icons/bridge.png" alt="" /><span>Bridges</span>
+            </th>
+            <th class="ff-fest-col">
+              <img src="images/icons/worker_neutral.png" alt="" /><span>Workers</span>
+            </th>
+            <th class="ff-fest-col">
+              <img src="images/icons/vp.png" alt="" /><span>Firefly</span>
+            </th>
+            <th class="ff-fest-col"><span>VP gained</span></th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+
+      <div class="ff-festival-notes">
+        <div>
+          <strong>Firefly bonus</strong> (caller only):
+          ${firefly.onIsland} worker${firefly.onIsland === 1 ? '' : 's'} on ${getIslandName(result.islandId)}
+          + ${firefly.onNeighbours} on the ${firefly.neighbourIslands.length}
+          island${firefly.neighbourIslands.length === 1 ? '' : 's'} one bridge away
+          = ${firefly.onIsland + firefly.onNeighbours} × ${firefly.perWorker}
+          = <strong>${firefly.vp} VP</strong>
+        </div>
+        <div>
+          <strong>Sorin</strong>: ${getIslandName(result.islandId)} is sealed and can never host another festival
+          or take another pagoda floor · ${result.sorinRemaining} left in the supply
+        </div>
+        <div>
+          <strong>Fish</strong>: ${fishBack.length
+            ? `${fishBack.join(', ')} had a worker here, so ${fishBack.length === 1 ? 'their' : 'their'} fish all return to supply`
+            : 'nobody had a worker here, so no fish return'}
+        </div>
+      </div>
+
+      <div class="ff-festival-actions">
+        <button id="festivalOk" class="ff-festival-ok">OK</button>
+      </div>
+    </div>
+  `;
+
+  const close = () => {
+    host.style.display = 'none';
+    host.innerHTML = '';
+    document.removeEventListener('keydown', onKey);
+    if (onDismiss) onDismiss();
+  };
+  const onKey = (e) => {
+    if (e.key === 'Enter' || e.key === 'Escape') close();
+  };
+
+  host.querySelector('#festivalOk').addEventListener('click', close);
+  document.addEventListener('keydown', onKey);
+  host.querySelector('#festivalOk').focus();
 }
 
 /** In Public Goal mode, the met stacks in the Goal Zone are click targets. */

@@ -418,6 +418,55 @@ check('D7', 'worker cap is enforced — moving onto a full island is rejected', 
 });
 
 // ---------------------------------------------------------------------------
+// D8 — buildBridge() used to take the caller's `cells` entirely on trust.
+//
+// The UI traces those cells from whichever edge cell the player clicked, so a
+// bug there could lay a bridge along a line that was never a legal route: over
+// a third island, or nowhere near the two islands the connection actually
+// names. Nothing in the engine noticed — the cells were only ever checked for
+// being unoccupied, then stored and charged for. §5.1's geometry is a rule, so
+// the engine has to be the one enforcing it.
+//
+// The check feeds buildBridge() a deliberately bogus cell list for a real
+// connection. A lane it must reject; the same connection with no cells at all
+// must still build, because that is the path bots and scripted play take.
+// ---------------------------------------------------------------------------
+
+check('D8', 'buildBridge rejects cells that are not a legal lane for the connection', () => {
+  const gs = newGame(2);
+  clearWorkers(gs);
+  const conn = pickInlandConnection(gs);
+  setWorkers(gs, conn.from, { 0: 1 });
+  resetTurn(gs, 0);
+  gs.players[0].coins = 40;
+  gs.players[0].bridgeTokensRemaining = 40;
+
+  // Cells far out in open water, on no lane of this connection whatsoever.
+  const bogus = [{ x: 40, y: 40 }, { x: 41, y: 40 }];
+  let thrown = null;
+  try {
+    engine.buildBridge(gs, conn.id, [], bogus);
+  } catch (err) {
+    thrown = err;
+  }
+
+  assert.ok(
+    thrown,
+    `buildBridge ACCEPTED cells that are not a route for ${conn.id} — bridge geometry is not enforced`
+  );
+  assert.ok(
+    /route|lane|straight/i.test(thrown.message),
+    `rejected, but not on geometry: "${thrown.message}"`
+  );
+  assert.strictEqual(gs.bridges.length, 0, 'rejected bridge was still added to the board');
+  assert.strictEqual(gs.players[0].coins, 40, 'rejected bridge still charged the player');
+
+  // The legitimate route for the same connection must still build.
+  engine.buildBridge(gs, conn.id, [], []);
+  assert.strictEqual(gs.bridges.length, 1, 'a legal bridge on the same connection was refused');
+});
+
+// ---------------------------------------------------------------------------
 // R5 — the game ends at the END OF THE TURN on which a trigger fired.
 //
 // This REVERSES the old D12 check that used to live here ("complete the round so

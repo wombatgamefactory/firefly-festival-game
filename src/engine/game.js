@@ -268,6 +268,26 @@ export function buildBridge(gameState, connectionId, workerMovements = [], cells
     if (!cells) {
       throw new Error(`No unobstructed route for a bridge on ${connectionId}`);
     }
+  } else {
+    // Cells supplied by the UI, traced from the edge cell the player clicked.
+    // They have to BE one of this connection's lanes, because until now the
+    // engine took them entirely on trust: any list of cells was accepted, so a
+    // UI bug could lay a bridge along a line that was never a legal route —
+    // over open water at a diagonal, through a third island, or nowhere near
+    // the two islands named by the connection. The engine is the authority on
+    // geometry (§5.1), so it checks rather than assumes.
+    //
+    // Compared as an unordered set: getBridgeLanes() always walks a lane from
+    // its lowest row/column upward, while the UI traces outward from whichever
+    // edge the player clicked, so the same lane legitimately arrives reversed.
+    const asKey = list => list.map(cell => `${cell.x},${cell.y}`).sort().join('|');
+    const suppliedKey = asKey(cells);
+    const lanes = getBridgeLanes(gameState, connectionId);
+    if (!lanes.some(lane => asKey(lane) === suppliedKey)) {
+      throw new Error(
+        `Those cells are not a straight, island-free route for ${connectionId}`
+      );
+    }
   }
 
   // Validate: player has worker on at least one of the two islands
@@ -540,14 +560,20 @@ export function holdFestival(gameState, islandId) {
     );
   }
 
-  // B2 (§5.4 req. 2): the island must be served by at least as many BRIDGES as
-  // the pagoda is tall. Distinct bridges, not bridge segments/cells, and every
-  // owner counts — the requirement is that the island is well connected, not
-  // that the caller built the connections.
-  const bridgeCount = getBridgesOnIsland(gameState, islandId).length;
+  // B2 (§5.4 req. 2): the island must be served by at least as many CONNECTIONS
+  // as the pagoda is tall.
+  //
+  // Dean, 25 July 2026: distinct CONNECTIONS, regardless of bridge length and
+  // regardless of how many bridges sit on each. Stacking a second and third
+  // bridge on the same island pair (B10 allows up to 3) does NOT help — the
+  // requirement is that the island is reachable from many directions, not that
+  // a lot of bridge tokens are lying next to it. Every owner counts: it is a
+  // statement about the island, not about the caller.
+  const bridgeCount = countConnectionsOnIsland(gameState, islandId);
   if (bridgeCount < pagodaHeight) {
     throw new Error(
-      `Pagoda is ${pagodaHeight} floor(s) but only ${bridgeCount} bridge(s) touch this island — it needs at least ${pagodaHeight}`
+      `Pagoda is ${pagodaHeight} floor(s) but only ${bridgeCount} neighbouring island(s) ` +
+      `are bridged to this one — it needs at least ${pagodaHeight}`
     );
   }
 
@@ -563,6 +589,11 @@ export function holdFestival(gameState, islandId) {
     vpScored[i] = 0;
   }
 
+  // The same numbers, kept per player and per component, so the UI can show
+  // WHERE a festival's points came from without recomputing the rules (and
+  // drifting from them). Pure bookkeeping - nothing below reads it.
+  const breakdown = [];
+
   // All players score for their bridges and pagoda floors on the island
   // (even players with no worker there - a pagoda floor alone still scores)
   const islandBridges = getBridgesOnIsland(gameState, islandId);
@@ -574,15 +605,48 @@ export function holdFestival(gameState, islandId) {
 
     const totalPieces = bridges.length + pagodaFloors.length + workers;
     vpScored[pidx] += totalPieces * islandState.tile.vp;
+
+    breakdown.push({
+      id: pidx,
+      name: scoringPlayer.name,
+      color: scoringPlayer.color,
+      workers,
+      floors: pagodaFloors.length,
+      bridges: bridges.length,
+      pieces: totalPieces,
+      islandVP: totalPieces * islandState.tile.vp,
+      fireflyVP: 0,
+      totalVP: 0,
+      scoreBefore: scoringPlayer.score,
+      scoreAfter: scoringPlayer.score,
+      fishReturned: false,
+    });
   }
 
   // Festival caller gets Firefly Bonus: 2 VP per worker on islands directly connected by exactly 1 bridge
   const fireflyVP = calculateFireflyBonus(gameState, islandId, player.id);
   vpScored[player.id] += fireflyVP;
 
+  // Firefly detail: the same island set the bonus itself walks (B3), split into
+  // "on the island" and "one bridge away" so the modal can show the sum.
+  const fireflyNeighbours = getIslandsOneBridgeAway(gameState, islandId);
+  const countWorkers = (id) => {
+    const st = gameState.islands[id];
+    if (!st) return 0;
+    return Object.values(st.workers).reduce((sum, n) => sum + (n || 0), 0);
+  };
+  const fireflyOnIsland = countWorkers(islandId);
+  const fireflyOnNeighbours = fireflyNeighbours.reduce((sum, id) => sum + countWorkers(id), 0);
+
   // Apply scores
   for (const pidx in vpScored) {
     gameState.players[parseInt(pidx)].score += vpScored[pidx];
+  }
+
+  for (const row of breakdown) {
+    row.fireflyVP = row.id === player.id ? fireflyVP : 0;
+    row.totalVP = vpScored[row.id];
+    row.scoreAfter = gameState.players[row.id].score;
   }
 
   // === FESTIVAL RESOLUTION ===
@@ -622,6 +686,8 @@ export function holdFestival(gameState, islandId) {
       const attendee = gameState.players[parseInt(pidx)];
       attendee.fish = STARTING_RESOURCES.fish;
       attendee.fishPlaced = 0;
+      const row = breakdown.find(r => r.id === attendee.id);
+      if (row) row.fishReturned = true;
     }
   }
 
@@ -684,6 +750,28 @@ export function holdFestival(gameState, islandId) {
 
   // Check end-game condition
   checkEndGame(gameState);
+
+  // Everything the UI needs to explain the score, straight from the numbers the
+  // scoring above actually used. Returning it is additive: callers that ignore
+  // the value (the bots, the tests) are unaffected.
+  return {
+    islandId,
+    size: islandState.tile.size,
+    vpPerPiece: islandState.tile.vp,
+    pagodaHeight,
+    bridgeCount,
+    callerId: player.id,
+    callerName: player.name,
+    players: breakdown,
+    firefly: {
+      perWorker: FESTIVAL.fireflyBonusPerWorker,
+      onIsland: fireflyOnIsland,
+      onNeighbours: fireflyOnNeighbours,
+      neighbourIslands: fireflyNeighbours,
+      vp: fireflyVP,
+    },
+    sorinRemaining: gameState.sorinSupply,
+  };
 }
 
 /**
@@ -834,9 +922,19 @@ export function completePublicGoal(gameState, stackIndex) {
 
 /**
  * Complete a private goal
- * rewardChoice = 'coins' | 'worker'
+ *
+ * R11 (Dean, 26 July 2026): completing a private goal pays the card's VP and
+ * NOTHING else. The "choose 1 bonus: +1 worker or 2 coins" that the board's
+ * Private Goals panel showed (§9.3) has been removed from the design, so there
+ * is no reward choice to make and no recruit to place — which is why this takes
+ * no `rewardChoice` argument any more. Callers that still pass one are harmless;
+ * it is ignored.
+ *
+ * The VP is added only AFTER every validation has passed. It used to be applied
+ * before the reward choice was checked, so an invalid choice threw with the
+ * score already raised.
  */
-export function completePrivateGoal(gameState, goalIndex, rewardChoice) {
+export function completePrivateGoal(gameState, goalIndex) {
   const player = gameState.players[gameState.currentPlayerIndex];
 
   requireSideAction(gameState, 'complete a private goal');
@@ -848,23 +946,10 @@ export function completePrivateGoal(gameState, goalIndex, rewardChoice) {
   const goal = player.privateGoals[goalIndex];
 
   if (!isGoalAchieved(gameState, player.id, goal.condition)) {
-    throw new Error(`Private goal not met: ${goal.condition}`);
+    throw new Error(`Private goal not met: ${goal.title || goal.condition}`);
   }
 
   player.score += goal.vp;
-
-  if (rewardChoice === 'coins') {
-    player.coins += 2;
-  } else if (rewardChoice === 'worker') {
-    // R7: a worker recruited any way OTHER than from a water bonus goes to one
-    // of the two START islands, the player's choice. The engine cannot make that
-    // choice, so it records the debt and the UI places the worker.
-    gameState.turnState.pendingStartIslandRecruit =
-      (gameState.turnState.pendingStartIslandRecruit || 0) + 1;
-  } else {
-    throw new Error('Invalid reward choice');
-  }
-
   player.privateGoalsCompleted.push(goal);
   player.privateGoals.splice(goalIndex, 1);
 
@@ -1247,6 +1332,26 @@ function getBridgesOnIsland(gameState, islandId) {
 }
 
 /**
+ * B2 (§5.4 req. 2): how many DISTINCT island pairs touching this island carry a
+ * bridge — equivalently, how many neighbouring islands it is bridged to.
+ *
+ * Deliberately NOT getBridgesOnIsland().length. Dean ruled on 25 July 2026 that
+ * B2 counts connections, so parallel bridges on one pair count once however many
+ * there are and however long they are. Only the festival requirement uses this;
+ * MAJORITY and festival SCORING still count bridge pieces, where a second bridge
+ * on the same pair is a genuine extra piece.
+ */
+export function countConnectionsOnIsland(gameState, islandId) {
+  const connections = new Set();
+  for (const bridge of gameState.bridges) {
+    const conn = getConnection(gameState, bridge.connectionId);
+    if (!conn) continue;
+    if (conn.from === islandId || conn.to === islandId) connections.add(conn.id);
+  }
+  return connections.size;
+}
+
+/**
  * Work out who leads on pieces on an island
  * Ties DO count - every tied player is returned in `leaders`
  * Pieces = workers + bridges touching the island + pagoda floors
@@ -1584,7 +1689,8 @@ export function getValidActions(gameState, playerId) {
     const sizeInfo = islandState.tile && islandState.tile.size ? ISLAND_SIZES[islandState.tile.size] : null;
     const minHeight = sizeInfo && typeof sizeInfo.minFestivalHeight === 'number' ? sizeInfo.minFestivalHeight : 0;
     if (pagodaHeight < minHeight) continue;
-    if (getBridgesOnIsland(gameState, islandId).length < pagodaHeight) continue;
+    // B2 counts distinct connections, not bridge pieces — see holdFestival().
+    if (countConnectionsOnIsland(gameState, islandId) < pagodaHeight) continue;
 
     const majority = getIslandMajority(gameState, islandId);
     if (majority.leaders.includes(playerId)) {

@@ -51,12 +51,13 @@ const VERBOSE = Boolean(args.verbose);
 // Imports (the engine may be mid-edit — fail loudly but cleanly)
 // ---------------------------------------------------------------------------
 
-let engine, rules, boards, scoring;
+let engine, rules, boards, scoring, goalConditions;
 try {
   engine = await import('../src/engine/game.js');
   rules = await import('../src/engine/rules.js');
   boards = await import('../src/engine/boards.js');
   scoring = await import('../src/engine/scoring.js');
+  goalConditions = await import('../src/engine/goal-conditions.js');
 } catch (err) {
   console.error('\nFAILED TO IMPORT THE ENGINE — nothing can be checked.\n');
   console.error(err && err.stack ? err.stack : err);
@@ -77,9 +78,11 @@ const {
   checkEndGame,
   calculateFinalScores,
   getValidActions,
+  getBridgeLanes,
 } = engine;
 const { MAIN_ACTIONS } = rules;
 const { ISLAND_TILES } = boards;
+const { checkGoalCondition } = goalConditions;
 
 // The final ranking currently lives in the end screen rather than the engine
 // (B9), so the renderer is imported too — optionally, because it is another
@@ -702,19 +705,31 @@ check('R7a', 'a water-reward worker is offered the two islands the new bridge co
   gs.players[0].coins = 50;
   beginTurn(gs, 0);
 
-  const wBonus = gs.board.waterBonuses.find(b => b.type === 'W');
-  assert.ok(wBonus, `harness bug: board ${gs.board.name} has no 'W' water bonus`);
-  // A connection the player can legally build on (they have workers on the
-  // starter islands at setup).
-  const conn = gs.board.connections.find(
-    c => (gs.islands[c.from].workers[0] || 0) > 0 || (gs.islands[c.to].workers[0] || 0) > 0
+  const wCells = new Set(
+    gs.board.waterBonuses.filter(b => b.type === 'W').map(b => `${b.x},${b.y}`)
   );
-  assert.ok(conn, 'harness bug: P0 cannot build any bridge at setup');
+  assert.ok(wCells.size, `harness bug: board ${gs.board.name} has no 'W' water bonus`);
+
+  // The bridge has to be a REAL one: a legal lane of a real connection that
+  // happens to run over a `W` tile, with a P0 worker on one end. Handing
+  // buildBridge() the bare bonus cell instead just trips the geometry check
+  // (§5.1) and tests nothing about the water reward.
+  let conn = null;
+  let lane = null;
+  for (const c of gs.board.connections) {
+    const hasWorker = (gs.islands[c.from].workers[0] || 0) > 0
+      || (gs.islands[c.to].workers[0] || 0) > 0;
+    if (!hasWorker) continue;
+    const crossing = getBridgeLanes(gs, c.id)
+      .find(cells => cells.some(cell => wCells.has(`${cell.x},${cell.y}`)));
+    if (crossing) { conn = c; lane = crossing; break; }
+  }
+  assert.ok(conn, 'harness bug: no lane P0 can build at setup crosses a W tile');
 
   const toBefore = gs.islands[conn.to].workers[0] || 0;
   const fromBefore = gs.islands[conn.from].workers[0] || 0;
 
-  buildBridge(gs, conn.id, [], [{ x: wBonus.x, y: wBonus.y }]);
+  buildBridge(gs, conn.id, [], lane);
 
   assert.strictEqual(
     gs.islands[conn.to].workers[0] || 0,
@@ -781,7 +796,7 @@ check('R8b', 'a medium pagoda reward overfills its own island, ignoring the work
   );
 });
 
-check('R7b', 'Crow and private-goal recruits are owed to a START island', () => {
+check('R7b', 'the Crow recruit bonus is owed to a START island', () => {
   const gs = newGame(2);
   beginTurn(gs, 0);
   gs.players[0].score = 20;
@@ -800,23 +815,55 @@ check('R7b', 'Crow and private-goal recruits are owed to a START island', () => 
     'the Crow "recruit 2" bonus did not owe 2 workers on a start island'
   );
 
-  // A private goal's "recruit 1 worker" reward goes the same way. Taking the
-  // Crow above spent this turn's side action, so start a fresh turn — the
-  // recruit counter is turn-scoped but accumulates within one, and we want to
-  // see 2 + 1 = 3, not a "side action already used" throw.
-  beginTurn(gs, 0);
-  gs.players[0].privateGoals[0].condition = { metric: 'coins', op: '>=', value: 0 };
-  completePrivateGoal(gs, 0, 'worker');
-  assert.strictEqual(
-    gs.turnState.pendingStartIslandRecruit,
-    3,
-    'the private-goal worker reward did not add a start-island recruit'
-  );
   assert.strictEqual(
     gs.turnState.pendingBridgeRecruit,
     null,
     'a non-water recruit must never become a bridge-island recruit'
   );
+});
+
+// ===========================================================================
+// R11 — completing a private goal pays the card's VP and NOTHING else. The
+// board's "choose 1 bonus: +1 worker or 2 coins" (§9.3) has been removed from
+// the design (Dean, 26 July 2026).
+// ===========================================================================
+
+check('R11', 'a private goal pays only its printed VP — no coins, no worker', () => {
+  const gs = newGame(2);
+  beginTurn(gs, 0);
+
+  const player = gs.players[0];
+  const goal = player.privateGoals[0];
+  goal.condition = { metric: 'coins', op: '>=', value: 0 };   // trivially true
+
+  const scoreBefore = player.score;
+  const coinsBefore = player.coins;
+  const supplyBefore = player.workersInPersonalSupply;
+  const handBefore = player.privateGoals.length;
+
+  completePrivateGoal(gs, 0);
+
+  assert.strictEqual(player.score - scoreBefore, goal.vp,
+    `claiming "${goal.title}" awarded ${player.score - scoreBefore} VP, expected its printed ${goal.vp}`);
+  assert.strictEqual(player.coins - coinsBefore, 0,
+    `it also paid ${player.coins - coinsBefore} coins — the 2-coin bonus is gone`);
+  assert.strictEqual(gs.turnState.pendingStartIslandRecruit, 0,
+    'it also owed a recruit — the +1 worker bonus is gone');
+  assert.strictEqual(gs.turnState.pendingBridgeRecruit, null,
+    'it must never owe a bridge-island recruit');
+  assert.strictEqual(player.workersInPersonalSupply, supplyBefore,
+    'it moved a worker out of the personal supply');
+
+  // The card still leaves hand and is recorded as completed.
+  assert.strictEqual(player.privateGoals.length, handBefore - 1, 'the claimed card stayed in hand');
+  assert.strictEqual(player.privateGoalsCompleted.length, 1, 'the claimed card was not recorded as completed');
+
+  // An unmet goal must still be refused, and must not raise the score first.
+  beginTurn(gs, 0);
+  const before = gs.players[0].score;
+  gs.players[0].privateGoals[0].condition = { metric: 'coins', op: '>=', value: 9999 };
+  assert.throws(() => completePrivateGoal(gs, 0), /not met/i, 'an unmet private goal was claimable');
+  assert.strictEqual(gs.players[0].score, before, 'a refused claim still raised the score');
 });
 
 // ===========================================================================
@@ -989,6 +1036,106 @@ check('B2', 'a festival with fewer bridges than the pagoda is tall is rejected',
 
     expectOk(() => holdFestival(gs, islandId), '3-floor pagoda with 3 bridges (any owner)');
   }
+});
+
+// ===========================================================================
+// B2c — Dean, 25 July 2026: B2 counts DISTINCT CONNECTIONS, regardless of how
+// long the bridges are or how many share a pair. B10 lets three bridges stack on
+// one island pair; that is one connection for B2, not three, so it cannot
+// legalise a taller pagoda. The island has to be reachable from several
+// directions, not merely be next to a lot of bridge tokens.
+// ===========================================================================
+
+check('B2c', 'three bridges stacked on ONE connection count once for B2', () => {
+  const { gs, islandId } = gameWithHub(3);
+  clearWorkers(gs);
+  setTile(gs, islandId, { size: 'small', vp: 2 });   // min height 1, so B1 is satisfied
+  setWorkers(gs, islandId, { 0: 1 });
+  setFloors(gs, islandId, 0, 3);
+
+  // Three bridge PIECES, but all on the same island pair — one connection.
+  const conns = connectionsTouching(gs, islandId);
+  addBridge(gs, conns[0].id, 0);
+  addBridge(gs, conns[0].id, 0);
+  addBridge(gs, conns[0].id, 0);
+  beginTurn(gs, 0);
+
+  expectThrow(
+    () => holdFestival(gs, islandId),
+    '3-floor pagoda served by 3 bridges all on the same connection',
+    /bridge|island|connect|neighbour/i
+  );
+  assert.strictEqual(
+    gs.islands[islandId].pagoda.sorinCapped,
+    false,
+    'the rejected festival still sealed the island'
+  );
+
+  // getValidActions() must agree — it is what the bot and the UI read.
+  assert.ok(
+    !getValidActions(gs, 0).some(a => a.type === 'festival' && a.islandId === islandId),
+    'getValidActions() offered a festival the engine refuses on the same B2 grounds'
+  );
+
+  // Spread to three DIFFERENT neighbours and the same pagoda is legal.
+  addBridge(gs, conns[1].id, 0);
+  addBridge(gs, conns[2].id, 0);
+  beginTurn(gs, 0);
+  expectOk(() => holdFestival(gs, islandId), '3-floor pagoda bridged to 3 different neighbours');
+});
+
+// ===========================================================================
+// HUBS — Dean, 25 July 2026: the Hubs goal counts the NUMBER OF BRIDGES from an
+// island, "rather than the length of the bridges". So a 4-cell bridge counts
+// once, not four times.
+//
+// Note this is deliberately NOT the same counting rule as B2 above: B2 asks how
+// many different neighbours an island is bridged to, Hubs asks how many bridges
+// the player has built there. They can and do disagree on a doubled-up pair.
+// ===========================================================================
+
+check('HUBS', 'the Hubs goal counts bridges, not the cells they span', () => {
+  const { gs, islandId } = gameWithHub(3);
+  const conns = connectionsTouching(gs, islandId);
+  const hubs2 = { metric: 'bridgesFromIsland', op: '>=', value: 2, onIslands: 1 };
+
+  // One long bridge is still ONE bridge, however many water cells it spans.
+  addBridge(gs, conns[0].id, 0, ['w1', 'w2', 'w3', 'w4']);
+  assert.strictEqual(
+    checkGoalCondition(gs, 0, hubs2), false,
+    'a single 4-cell bridge satisfied a "2 bridges from one island" goal — length is being counted as quantity'
+  );
+
+  // A second bridge on a DIFFERENT connection is unambiguously a second bridge.
+  addBridge(gs, conns[1].id, 0, ['w5']);
+  assert.strictEqual(
+    checkGoalCondition(gs, 0, hubs2), true,
+    'two bridges on two connections did not satisfy a "2 bridges from one island" goal'
+  );
+
+  // Only the player's OWN bridges count towards their own Hubs goal.
+  const gs2 = gameWithHub(3);
+  const conns2 = connectionsTouching(gs2.gs, gs2.islandId);
+  addBridge(gs2.gs, conns2[0].id, 0, ['w1']);
+  addBridge(gs2.gs, conns2[1].id, 1, ['w2']);
+  assert.strictEqual(
+    checkGoalCondition(gs2.gs, 0, hubs2), false,
+    "an opponent's bridge counted towards this player's Hubs goal"
+  );
+
+  // NOT RULED ON (flagged to Dean, 25 July 2026): two bridges of ours STACKED on
+  // one connection. This asserts CURRENT behaviour — they count as 2, the
+  // literal reading of "number of bridges". If Dean rules Hubs the B2 way
+  // (distinct neighbours), this is the assertion to flip, and
+  // bridgesFromIsland() in goal-conditions.js is the one line to change.
+  const gs3 = gameWithHub(3);
+  const conns3 = connectionsTouching(gs3.gs, gs3.islandId);
+  addBridge(gs3.gs, conns3[0].id, 0, ['w1']);
+  addBridge(gs3.gs, conns3[0].id, 0, ['w2']);
+  assert.strictEqual(
+    checkGoalCondition(gs3.gs, 0, hubs2), true,
+    'two bridges stacked on one connection no longer count as 2 for Hubs — if that was intended, update this check'
+  );
 });
 
 // ===========================================================================

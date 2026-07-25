@@ -228,7 +228,8 @@ function perform(gs, action, playerId) {
         completePublicGoal(gs, action.stackIndex);
         break;
       case 'completePrivateGoal':
-        completePrivateGoal(gs, action.goalIndex, rng() < 0.5 ? 'coins' : 'worker');
+        // R11: VP only — there is no reward choice to pass.
+        completePrivateGoal(gs, action.goalIndex);
         break;
       case 'crow':
         takeCrowGoal(gs, rng() < 0.5 ? 'recruit2' : 'coins3');

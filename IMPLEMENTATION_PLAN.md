@@ -103,6 +103,7 @@ the exact identifier contract the agents worked to, is in the session scratchpad
 | R6 | **12** pagoda floors per player, not 20 | |
 | R7 | **NEW RULE.** Water-reward worker → either island the new bridge connects. Every other recruit → either start island | needs adding to the rulebook |
 | R10 | **NEW RULE, 26 Jul, amends R7.** The medium pagoda reward's 2 workers go straight onto **the island you built on, ignoring its worker cap**. The over-cap island is legal and **persists** — §5.3's end-of-turn limit governs movement only, so nobody may move ONTO it, but nothing evicts the workers already there | needs adding to the rulebook |
+| R11 | **NEW RULE, 26 Jul, partly reverses R7.** Completing a private goal pays the card's **VP and nothing else** — the "+1 worker or 2 coins" bonus is removed from the design. The Crow bonus is now the only start-island recruit left | **delete §9.3** from the handoff doc and the board panel |
 | R8 | Pagoda rewards are **per-tile**, read off the printed art (medium = recruit 2 / draw a private goal) | closes **Q6** |
 | R9 | Minimum festival pagoda height is per-tile: 1 / 3 / 5 | |
 

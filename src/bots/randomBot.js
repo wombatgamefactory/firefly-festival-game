@@ -57,8 +57,9 @@ function flesh(gameState, action, playerId) {
       return { ...action, movements: plan.movements };
     }
 
+    // R11: a private goal pays its VP and nothing else — no reward to choose.
     case 'completePrivateGoal':
-      return { ...action, reward: Math.random() < 0.5 ? 'coins' : 'worker' };
+      return { ...action };
 
     case 'crow':
     case 'takeCrow':
