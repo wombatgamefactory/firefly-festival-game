@@ -5,28 +5,60 @@
 import { PLAYER_COLORS, AI_DIFFICULTIES } from '../engine/rules.js';
 
 export function renderSetupScreen(container, onGameStart) {
+  // Drifting firefly motes. Pure CSS animation; the inline custom properties
+  // stagger each one so they don't pulse in lockstep.
+  const fireflies = Array.from({ length: 18 }, (_, i) => {
+    const left = (i * 5.7 + (i % 4) * 3) % 100;
+    const delay = (i * 0.7) % 9;
+    const drift = 6 + (i % 5) * 2.5;
+    const size = 3 + (i % 3);
+    return `<span class="ff-firefly" style="--x:${left}%;--delay:${delay}s;--dur:${drift}s;--size:${size}px"></span>`;
+  }).join('');
+
   const html = `
     <div class="ff-setup">
-      <div class="ff-setup__title">
-        <h1>Firefly Festival</h1>
-        <p class="ff-setup__intro">Configure your game</p>
-      </div>
+      <div class="ff-setup__sky" aria-hidden="true"></div>
+      <div class="ff-setup__motes" aria-hidden="true">${fireflies}</div>
 
-      <div class="ff-setup__section">
-        <label class="ff-setup__label">Number of Players</label>
-        <select id="playerCount" class="ff-setup__select">
-          <option value="2">2 Players</option>
-          <option value="3">3 Players</option>
-          <option value="4">4 Players</option>
-          <option value="5">5 Players</option>
-          <option value="6">6 Players</option>
-        </select>
-      </div>
+      <div class="ff-setup__stage">
+        <h1 class="ff-visually-hidden">Firefly Festival</h1>
 
-      <div id="playerSetup" class="ff-setup__section"></div>
+        <figure class="ff-setup__hero">
+          <img src="images/splash_hero.jpg" alt="Firefly Festival — lantern-lit islands joined by wooden bridges at sunset" />
+        </figure>
 
-      <div class="ff-setup__actions">
-        <button id="startButton" class="ff-setup__button">Start Game</button>
+        <p class="ff-setup__tagline">
+          Build bridges between the islands, raise pagodas, and call the festival
+          before your rivals do.
+        </p>
+
+        <ul class="ff-setup__facts">
+          <li><strong>2&ndash;6</strong><span>Players</span></li>
+          <li><strong>~60</strong><span>Minutes</span></li>
+          <li><strong>Ages 10+</strong><span>Gateway+</span></li>
+        </ul>
+
+        <div class="ff-setup__panel">
+          <div class="ff-setup__section">
+            <label class="ff-setup__label" for="playerCount">Number of Players</label>
+            <select id="playerCount" class="ff-setup__select">
+              <option value="2">2 Players</option>
+              <option value="3">3 Players</option>
+              <option value="4">4 Players</option>
+              <option value="5">5 Players</option>
+              <option value="6">6 Players</option>
+            </select>
+          </div>
+
+          <div id="playerSetup" class="ff-setup__section"></div>
+
+          <div class="ff-setup__actions">
+            <button id="startButton" class="ff-setup__button">Start Game</button>
+            <p class="ff-setup__hint">Set every player to a bot to watch a demo game.</p>
+          </div>
+        </div>
+
+        <p class="ff-setup__credit">A game by Dean Morris &middot; Wombat Game Factory</p>
       </div>
     </div>
   `;
@@ -36,6 +68,45 @@ export function renderSetupScreen(container, onGameStart) {
   const playerCountSelect = container.querySelector('#playerCount');
   const playerSetup = container.querySelector('#playerSetup');
   const startButton = container.querySelector('#startButton');
+
+  function getSelectedColors() {
+    const selected = {};
+    for (let i = 0; i < parseInt(playerCountSelect.value); i++) {
+      const colorPicker = playerSetup.querySelector(`[data-player="${i}"].ff-setup__color-picker`);
+      if (colorPicker?.dataset.selectedColor) {
+        selected[colorPicker.dataset.selectedColor] = i;
+      }
+    }
+    return selected;
+  }
+
+  function updateColorAvailability() {
+    const count = parseInt(playerCountSelect.value);
+    const selectedColors = getSelectedColors();
+
+    for (let i = 0; i < count; i++) {
+      const colorPicker = playerSetup.querySelector(`[data-player="${i}"].ff-setup__color-picker`);
+      if (!colorPicker) continue;
+
+      colorPicker.querySelectorAll('.ff-setup__color-dot').forEach(dot => {
+        const color = dot.dataset.color;
+        const isSelected = colorPicker.dataset.selectedColor === color;
+        const isTakenByOther = selectedColors[color] !== undefined && selectedColors[color] !== i;
+
+        if (isTakenByOther) {
+          dot.classList.add('ff-setup__color-dot--disabled');
+          dot.style.pointerEvents = 'none';
+        } else {
+          dot.classList.remove('ff-setup__color-dot--disabled');
+          dot.style.pointerEvents = 'auto';
+        }
+
+        if (isSelected) {
+          dot.classList.add('ff-setup__color-dot--selected');
+        }
+      });
+    }
+  }
 
   function updatePlayerSetup() {
     const count = parseInt(playerCountSelect.value);
@@ -69,6 +140,13 @@ export function renderSetupScreen(container, onGameStart) {
       });
     }
 
+    // Pre-assign unique colors to each player
+    const colors = PLAYER_COLORS.slice(0, count);
+    for (let i = 0; i < count; i++) {
+      const colorPicker = playerSetup.querySelector(`[data-player="${i}"].ff-setup__color-picker`);
+      colorPicker.dataset.selectedColor = colors[i];
+    }
+
     // Setup color pickers
     for (let i = 0; i < count; i++) {
       const colors = PLAYER_COLORS.slice(0, count);
@@ -76,13 +154,18 @@ export function renderSetupScreen(container, onGameStart) {
 
       let colorHtml = '';
       colors.forEach((color, idx) => {
-        colorHtml += `<div class="ff-setup__color-dot" style="background-color: var(--player-${color})" data-color="${color}" data-player="${i}"></div>`;
+        const isSelected = colorPicker.dataset.selectedColor === color;
+        colorHtml += `<div class="ff-setup__color-dot ${isSelected ? 'ff-setup__color-dot--selected' : ''}" style="background-color: var(--player-${color})" data-color="${color}" data-player="${i}"></div>`;
       });
       colorPicker.innerHTML = colorHtml;
 
       // Handle color selection
       colorPicker.querySelectorAll('.ff-setup__color-dot').forEach(dot => {
         dot.addEventListener('click', () => {
+          if (dot.classList.contains('ff-setup__color-dot--disabled')) {
+            return; // Don't allow selecting disabled colors
+          }
+
           const playerIdx = parseInt(dot.dataset.player);
           const selectedColor = dot.dataset.color;
 
@@ -91,15 +174,15 @@ export function renderSetupScreen(container, onGameStart) {
           });
           dot.classList.add('ff-setup__color-dot--selected');
           colorPicker.dataset.selectedColor = selectedColor;
+
+          // Update availability for all color pickers
+          updateColorAvailability();
         });
       });
-
-      // Pre-select first color for each player
-      const firstDot = colorPicker.querySelector('.ff-setup__color-dot');
-      if (firstDot) {
-        firstDot.click();
-      }
     }
+
+    // Initial update of color availability
+    updateColorAvailability();
   }
 
   playerCountSelect.addEventListener('change', updatePlayerSetup);

@@ -4,7 +4,13 @@
   "description": "Firefly Festival — a browser-playable board game",
   "type": "module",
   "scripts": {
-    "dev": "npx http-server -p 8080 -c-1"
+    "dev": "npx http-server -p 8080 -c-1",
+    "test": "node tests/rules-check.mjs && node tests/goals-check.mjs && node tests/smoke.mjs",
+    "test:rules": "node tests/rules-check.mjs",
+    "test:goals": "node tests/goals-check.mjs",
+    "test:game": "node tests/smoke.mjs",
+    "test:game:4p": "node tests/smoke.mjs --players=4",
+    "test:game:verbose": "node tests/smoke.mjs --verbose"
   },
   "devDependencies": {
     "playwright": "^1.60.0"

@@ -1,0 +1,457 @@
+#!/usr/bin/env node
+/**
+ * Firefly Festival — headless engine smoke test.
+ *
+ * Plays a full bot-vs-bot game with NO browser and NO DOM, purely against
+ * src/engine/game.js. The point is not to prove the engine is correct — it is
+ * to prove the engine does not hang, and to QUANTIFY how often each action
+ * throws. Exceptions are counted per action type rather than aborting the run.
+ *
+ *   node tests/smoke.mjs                  # default seed, reproducible
+ *   node tests/smoke.mjs --seed=7         # different deal / different bot rolls
+ *   node tests/smoke.mjs --seed=random    # non-deterministic
+ *   node tests/smoke.mjs --players=3 --turns=800 --verbose
+ *   node tests/smoke.mjs --skip=completePublicGoal   # longer game, more board play
+ *
+ * Exit code 0 = all end-of-run assertions passed. Non-zero = something to fix.
+ */
+
+import assert from 'node:assert';
+
+// ---------------------------------------------------------------------------
+// Args
+// ---------------------------------------------------------------------------
+
+const args = Object.fromEntries(
+  process.argv.slice(2).map(a => {
+    const [k, v] = a.replace(/^--/, '').split('=');
+    return [k, v === undefined ? true : v];
+  })
+);
+
+const MAX_TURNS = Number(args.turns ?? 500);
+const PLAYER_COUNT = Number(args.players ?? 2);
+const MAX_ACTIONS_PER_TURN = Number(args.actions ?? 12);
+const VERBOSE = Boolean(args.verbose);
+const SEED_ARG = args.seed ?? '20260725';
+// Goal conditions are not enforced yet (plan Phase 4), so bots spam
+// completePublicGoal and the game ends in ~10 turns. --skip=completePublicGoal
+// suppresses those to get a longer game across more of the board.
+const SKIP = String(args.skip ?? '').split(',').filter(Boolean);
+
+// ---------------------------------------------------------------------------
+// Deterministic RNG. createGame() shuffles the island tile deck and the bot
+// picks uniformly, both via Math.random — overriding it makes a run repeatable
+// so that "it crashed" can be reproduced by whoever is fixing the engine.
+// ---------------------------------------------------------------------------
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+let rng = Math.random;
+if (SEED_ARG !== 'random') {
+  const seedNum = Number(SEED_ARG) || 1;
+  rng = mulberry32(seedNum);
+  Math.random = rng;
+}
+
+const pick = arr => arr[Math.floor(rng() * arr.length)];
+
+// ---------------------------------------------------------------------------
+// Import the engine. Other agents may be mid-edit; fail loudly but cleanly.
+// ---------------------------------------------------------------------------
+
+let engine, bot;
+try {
+  engine = await import('../src/engine/game.js');
+  bot = await import('../src/bots/randomBot.js');
+} catch (err) {
+  console.error('\nFAILED TO IMPORT THE ENGINE — the game cannot even load.\n');
+  console.error(err && err.stack ? err.stack : err);
+  process.exit(2);
+}
+
+const {
+  createGame,
+  getValidActions,
+  endTurn,
+  checkEndGame,
+  buildBridge,
+  buildPagoda,
+  holdFestival,
+  move3,
+  completePublicGoal,
+  completePrivateGoal,
+  takeCrowGoal,
+  spendLuckyFish,
+} = engine;
+
+for (const [name, fn] of Object.entries({ createGame, getValidActions, endTurn, checkEndGame })) {
+  if (typeof fn !== 'function') {
+    console.error(`\nEngine does not export ${name}() — cannot run the smoke test.\n`);
+    process.exit(2);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Stats
+// ---------------------------------------------------------------------------
+
+const stats = new Map(); // actionType -> { attempts, ok, fail, errors: Map<msg, count> }
+
+function stat(type) {
+  if (!stats.has(type)) stats.set(type, { attempts: 0, ok: 0, fail: 0, errors: new Map() });
+  return stats.get(type);
+}
+
+function record(type, err) {
+  const s = stat(type);
+  s.attempts++;
+  if (!err) {
+    s.ok++;
+    return;
+  }
+  s.fail++;
+  const msg = normaliseError(err);
+  s.errors.set(msg, (s.errors.get(msg) || 0) + 1);
+  if (VERBOSE) console.log(`      [${type}] ${msg}`);
+}
+
+function normaliseError(err) {
+  const raw = err && err.message ? err.message : String(err);
+  const kind = err instanceof TypeError ? 'TypeError: ' : '';
+  // Collapse ids out of messages so the same defect groups into one row.
+  return (kind + raw)
+    .replace(/\b(bridge-\d+-\d+-\w+)\b/g, '<bridgeId>')
+    .replace(/between [A-Z0-9]+ and [A-Z0-9]+/g, 'between <island> and <island>')
+    .replace(/island [A-Z][0-9]?\b/g, 'island <island>')
+    .slice(0, 120);
+}
+
+// ---------------------------------------------------------------------------
+// Helpers to flesh out the bot's under-specified actions
+// ---------------------------------------------------------------------------
+
+/** The bot proposes `{ type: 'bridge', connectionId }` with no cells. Bridge
+ *  cost is 1 token + 1 coin per cell, so an empty cell list is a free bridge.
+ *  That is deliberate here: the smoke test measures crashes, not economy. */
+function bridgeCells() {
+  return [];
+}
+
+/** The bot proposes `{ type: 'move3' }` with no path; the engine wants a full
+ *  island path. Prefer a hop the player could actually make (a real bridge),
+ *  falling back to any adjacent island so illegal-move handling is exercised. */
+function pickMovePath(gs, playerId) {
+  const held = Object.keys(gs.islands).filter(id => (gs.islands[id].workers[playerId] || 0) > 0);
+  if (held.length === 0) return null;
+
+  const conns = (gs.board.connections || []);
+  const bridged = [];
+  const unbridged = [];
+
+  for (const from of held) {
+    for (const c of conns) {
+      if (c.from !== from && c.to !== from) continue;
+      const to = c.from === from ? c.to : c.from;
+      const hasBridge = gs.bridges.some(b => b.connectionId === c.id);
+      (hasBridge ? bridged : unbridged).push([from, to]);
+    }
+  }
+
+  const chosen = bridged.length ? pick(bridged) : unbridged.length ? pick(unbridged) : null;
+  return chosen;
+}
+
+/** randomBot.decideAction with --skip filtering applied. Same logic as the bot
+ *  (uniform choice over getValidActions), minus the suppressed action types. */
+function chooseFiltered(gs, playerId) {
+  const valid = (getValidActions(gs, playerId) || []).filter(a => !SKIP.includes(a.type));
+  if (valid.length === 0) return { endTurn: true };
+  return pick(valid);
+}
+
+// ---------------------------------------------------------------------------
+// Action dispatch
+// ---------------------------------------------------------------------------
+
+function perform(gs, action, playerId) {
+  const type = action.type || 'unknown';
+  try {
+    switch (type) {
+      case 'bridge':
+        buildBridge(gs, action.connectionId, [], bridgeCells());
+        break;
+      case 'pagoda':
+        buildPagoda(gs, action.islandId);
+        break;
+      case 'festival':
+        holdFestival(gs, action.islandId);
+        break;
+      case 'move3': {
+        const path = pickMovePath(gs, playerId);
+        if (!path) throw new Error('No worker available to move');
+        move3(gs, [{ path }]);
+        break;
+      }
+      case 'completePublicGoal':
+        completePublicGoal(gs, action.stackIndex);
+        break;
+      case 'completePrivateGoal':
+        completePrivateGoal(gs, action.goalIndex, rng() < 0.5 ? 'coins' : 'worker');
+        break;
+      case 'crow':
+        takeCrowGoal(gs, rng() < 0.5 ? 'recruit2' : 'coins3');
+        break;
+      case 'luckyFish':
+        spendLuckyFish(gs, 'pagoda');
+        break;
+      default:
+        throw new Error(`Harness does not handle action type "${type}"`);
+    }
+    record(type, null);
+    return true;
+  } catch (err) {
+    record(type, err);
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Game loop
+// ---------------------------------------------------------------------------
+
+const playerConfigs = Array.from({ length: PLAYER_COUNT }, (_, i) => ({
+  isHuman: false,
+  name: `Bot ${i + 1}`,
+  aiDifficulty: 'easy',
+}));
+
+console.log('='.repeat(78));
+console.log('FIREFLY FESTIVAL — ENGINE SMOKE TEST');
+console.log('='.repeat(78));
+console.log(`seed=${SEED_ARG}  players=${PLAYER_COUNT}  turn cap=${MAX_TURNS}  actions/turn cap=${MAX_ACTIONS_PER_TURN}`);
+console.log('');
+
+let gs;
+try {
+  gs = createGame(playerConfigs);
+} catch (err) {
+  console.error('createGame() threw — the game cannot be set up.\n');
+  console.error(err && err.stack ? err.stack : err);
+  process.exit(2);
+}
+
+console.log(`Board: ${gs.board.name} (${gs.board.islands.length} islands, ${gs.board.connections.length} connections, ${gs.sorinSupply} sorin)`);
+console.log('');
+
+let turnsPlayed = 0;
+let hitTurnCap = false;
+let loopError = null;
+
+try {
+  while (!gs.gameOver) {
+    if (turnsPlayed >= MAX_TURNS) {
+      hitTurnCap = true;
+      break;
+    }
+    turnsPlayed++;
+
+    const playerId = gs.currentPlayerIndex;
+    let actionsThisTurn = 0;
+
+    while (actionsThisTurn < MAX_ACTIONS_PER_TURN && !gs.gameOver) {
+      actionsThisTurn++;
+      let action;
+      try {
+        action = SKIP.length ? chooseFiltered(gs, playerId) : await bot.decideAction(gs, playerId);
+      } catch (err) {
+        record('decideAction', err);
+        break;
+      }
+      if (!action || action.endTurn || action.type === 'endTurn') break;
+      perform(gs, action, playerId);
+    }
+
+    // The bot never proposes the Crow or Lucky Fish (getValidActions omits
+    // them), so poke them occasionally to keep those code paths covered.
+    if (!gs.gameOver && rng() < 0.08) perform(gs, { type: 'crow' }, playerId);
+    if (!gs.gameOver && rng() < 0.08) perform(gs, { type: 'luckyFish' }, playerId);
+
+    if (gs.gameOver) break;
+
+    try {
+      endTurn(gs);
+    } catch (err) {
+      record('endTurn', err);
+      break;
+    }
+    record('endTurn', null);
+
+    if (!gs.gameOver) {
+      try {
+        checkEndGame(gs);
+        record('checkEndGame', null);
+      } catch (err) {
+        record('checkEndGame', err);
+      }
+    }
+  }
+} catch (err) {
+  loopError = err;
+}
+
+// ---------------------------------------------------------------------------
+// Report
+// ---------------------------------------------------------------------------
+
+function pad(s, n) {
+  s = String(s);
+  return s.length >= n ? s : s + ' '.repeat(n - s.length);
+}
+function padL(s, n) {
+  s = String(s);
+  return s.length >= n ? s : ' '.repeat(n - s.length) + s;
+}
+
+console.log('-'.repeat(78));
+console.log('ACTION ATTEMPTS');
+console.log('-'.repeat(78));
+console.log(pad('action', 22) + padL('tries', 7) + padL('ok', 7) + padL('fail', 7) + padL('ok %', 8) + '   distinct errors');
+console.log('-'.repeat(78));
+
+const rows = [...stats.entries()].sort((a, b) => b[1].attempts - a[1].attempts);
+let totalAttempts = 0;
+let totalFail = 0;
+for (const [type, s] of rows) {
+  totalAttempts += s.attempts;
+  totalFail += s.fail;
+  const pct = s.attempts ? ((s.ok / s.attempts) * 100).toFixed(0) + '%' : '-';
+  console.log(
+    pad(type, 22) + padL(s.attempts, 7) + padL(s.ok, 7) + padL(s.fail, 7) + padL(pct, 8) + padL(s.errors.size, 12)
+  );
+}
+console.log('-'.repeat(78));
+console.log(
+  pad('TOTAL', 22) +
+    padL(totalAttempts, 7) +
+    padL(totalAttempts - totalFail, 7) +
+    padL(totalFail, 7) +
+    padL(totalAttempts ? (((totalAttempts - totalFail) / totalAttempts) * 100).toFixed(0) + '%' : '-', 8)
+);
+console.log('');
+
+const withErrors = rows.filter(([, s]) => s.errors.size > 0);
+if (withErrors.length) {
+  console.log('-'.repeat(78));
+  console.log('DISTINCT ERRORS BY ACTION');
+  console.log('-'.repeat(78));
+  for (const [type, s] of withErrors) {
+    console.log(`${type}:`);
+    const sorted = [...s.errors.entries()].sort((a, b) => b[1] - a[1]);
+    for (const [msg, count] of sorted) {
+      console.log(`   ${padL('x' + count, 7)}  ${msg}`);
+    }
+  }
+  console.log('');
+}
+
+console.log('-'.repeat(78));
+console.log('FINAL STATE');
+console.log('-'.repeat(78));
+console.log(`gameOver:       ${gs.gameOver}`);
+console.log(`reason:         ${gs.gameOverReason ?? '(none)'}`);
+console.log(`turns played:   ${turnsPlayed}   (engine turnCount: ${gs.turnCount})`);
+console.log(`sorin left:     ${gs.sorinSupply}`);
+console.log(`bridges built:  ${gs.bridges.length}`);
+const goalsLeft = (gs.publicGoalStacks || []).reduce((n, s) => n + s.cards.length, 0);
+console.log(`public goals:   ${goalsLeft} cards remaining`);
+if (loopError) {
+  console.log('');
+  console.log('GAME LOOP THREW (outside per-action handling):');
+  console.log(loopError.stack || String(loopError));
+}
+console.log('');
+
+console.log(pad('player', 12) + padL('score', 8) + padL('coins', 8) + padL('fish', 7) + padL('floors', 8) + padL('bridges', 9) + padL('workers', 9));
+console.log('-'.repeat(78));
+for (const p of gs.players) {
+  const onBoard = Object.values(gs.islands).reduce((n, i) => n + (i.workers[p.id] || 0), 0);
+  const bridges = gs.bridges.filter(b => b.ownerId === p.id).length;
+  console.log(
+    pad(p.name, 12) +
+      padL(p.score, 8) +
+      padL(p.coins, 8) +
+      padL(p.fish, 7) +
+      padL(p.pagodaFloorsRemaining, 8) +
+      padL(bridges, 9) +
+      padL(onBoard, 9)
+  );
+}
+console.log('');
+
+// ---------------------------------------------------------------------------
+// Assertions — collected, all reported, then exit code set
+// ---------------------------------------------------------------------------
+
+const assertions = [];
+function expect(label, fn) {
+  try {
+    fn();
+    assertions.push({ label, ok: true });
+  } catch (err) {
+    assertions.push({ label, ok: false, detail: err.message });
+  }
+}
+
+expect('game terminated (gameOver === true)', () => {
+  assert.ok(!hitTurnCap, `hit the ${MAX_TURNS}-turn cap without ending — possible non-termination`);
+  assert.strictEqual(gs.gameOver, true, 'game loop exited but gameOver is false');
+});
+
+expect('game loop did not throw', () => {
+  assert.ok(!loopError, loopError ? String(loopError.message || loopError) : '');
+});
+
+expect('game-over reason is set', () => {
+  assert.ok(gs.gameOverReason, 'gameOver is set but gameOverReason is null');
+});
+
+expect('every player has a finite numeric score', () => {
+  for (const p of gs.players) {
+    assert.strictEqual(typeof p.score, 'number', `${p.name} score is ${typeof p.score}`);
+    assert.ok(Number.isFinite(p.score), `${p.name} score is ${p.score}`);
+  }
+});
+
+expect('no player has negative coins', () => {
+  for (const p of gs.players) {
+    assert.ok(p.coins >= 0, `${p.name} has ${p.coins} coins`);
+  }
+});
+
+console.log('-'.repeat(78));
+console.log('ASSERTIONS');
+console.log('-'.repeat(78));
+let failed = 0;
+for (const a of assertions) {
+  if (a.ok) {
+    console.log(`PASS  ${a.label}`);
+  } else {
+    failed++;
+    console.log(`FAIL  ${a.label}`);
+    console.log(`         ${a.detail}`);
+  }
+}
+console.log('-'.repeat(78));
+console.log(`${assertions.length - failed}/${assertions.length} assertions passed.`);
+console.log('');
+
+process.exit(failed === 0 ? 0 : 1);

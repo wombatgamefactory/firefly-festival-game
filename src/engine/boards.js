@@ -28,17 +28,22 @@ export const BOARD_12 = {
     { id: 'S2', x: 15, y: 11, isStarter: true },
   ],
   connections: [
-    // Define valid bridge connections between islands
+    // Define valid bridge connections between islands.
+    // Bridges are orthogonal only (see the geometry note on BOARD_18). Audited
+    // 25 July 2026: all 19 connections here yield at least one bridge lane.
     { id: 'S1-A', from: 'S1', to: 'A' },
     { id: 'S1-C', from: 'S1', to: 'C' },
     { id: 'A-B', from: 'A', to: 'B' },
     { id: 'A-D', from: 'A', to: 'D' },
-    { id: 'A-E', from: 'A', to: 'E' },
+    { id: 'B-E', from: 'B', to: 'E' },
+    { id: 'B-H', from: 'B', to: 'H' },
     { id: 'C-D', from: 'C', to: 'D' },
     { id: 'C-F', from: 'C', to: 'F' },
     { id: 'D-E', from: 'D', to: 'E' },
     { id: 'D-G', from: 'D', to: 'G' },
     { id: 'E-H', from: 'E', to: 'H' },
+    { id: 'E-S2', from: 'E', to: 'S2' },
+    { id: 'F-G', from: 'F', to: 'G' },
     { id: 'F-I', from: 'F', to: 'I' },
     { id: 'G-H', from: 'G', to: 'H' },
     { id: 'G-J', from: 'G', to: 'J' },
@@ -85,7 +90,16 @@ export const BOARD_18 = {
     { id: 'S2', x: 18, y: 13, isStarter: true },
   ],
   connections: [
-    // Define valid bridge connections between islands
+    // Define valid bridge connections between islands.
+    //
+    // GEOMETRY RULE (Dean, 25 July 2026): "Bridges can never be diagonal, they
+    // are orthogonal only." Every connection listed here must therefore have its
+    // two 3x3 island blocks sharing at least one grid row (for a horizontal
+    // bridge) or one grid column (for a vertical one), with clear water between.
+    // I-L, J-M and L-P used to be listed and satisfied neither - they were
+    // diagonal, so getBridgeLanes() returned no route and they were silently
+    // unbuildable in every 4-5 player game. Removed. The board is still fully
+    // connected without them: every island remains reachable from both S1 and S2.
     { id: 'S1-A', from: 'S1', to: 'A' },
     { id: 'S1-B', from: 'S1', to: 'B' },
     { id: 'S1-D', from: 'S1', to: 'D' },
@@ -108,13 +122,10 @@ export const BOARD_18 = {
     { id: 'G-H', from: 'G', to: 'H' },
     { id: 'G-K', from: 'G', to: 'K' },
     { id: 'H-L', from: 'H', to: 'L' },
-    { id: 'I-L', from: 'I', to: 'L' },
     { id: 'I-M', from: 'I', to: 'M' },
-    { id: 'J-M', from: 'J', to: 'M' },
     { id: 'J-N', from: 'J', to: 'N' },
     { id: 'K-O', from: 'K', to: 'O' },
     { id: 'L-O', from: 'L', to: 'O' },
-    { id: 'L-P', from: 'L', to: 'P' },
     { id: 'M-P', from: 'M', to: 'P' },
     { id: 'M-N', from: 'M', to: 'N' },
     { id: 'N-S2', from: 'N', to: 'S2' },

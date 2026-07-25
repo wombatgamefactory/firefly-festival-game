@@ -1,0 +1,445 @@
+#!/usr/bin/env node
+/**
+ * Firefly Festival — targeted rules checks.
+ *
+ * A live progress report against IMPLEMENTATION_PLAN.md section 2 ("Critical
+ * Defects"). Each check builds a small, hand-crafted game state, exercises one
+ * rule, and prints PASS or FAIL. Nothing aborts the run: several of these are
+ * EXPECTED to fail until the corresponding defect is fixed, and a red line here
+ * is a correct result, not a broken test.
+ *
+ *   node tests/rules-check.mjs
+ *   node tests/rules-check.mjs --strict     # exit 1 if anything fails (for CI)
+ *   node tests/rules-check.mjs --verbose    # print stack traces for failures
+ *
+ * States are built by direct mutation of a fresh createGame() result rather
+ * than by playing legally into position. Shapes used (see createGame()):
+ *   gameState.islands[id].workers        = { playerId: count }   (numeric keys)
+ *   gameState.islands[id].pagoda.floors  = [{ playerId }, ...]   (ordered)
+ *   gameState.islands[id].tile           = { isStarter, size, vp, image }
+ *   gameState.bridges                    = [{ id, connectionId, ownerId, cells }]
+ *   gameState.board.connections          = [{ id, from, to }]
+ *   gameState.turnState                  = { mainActionDone, sideActionDone, ... }
+ *
+ * Island ids and connections are looked up from the live board rather than
+ * hard-coded, because the map layout in boards.js is still being edited.
+ */
+
+import assert from 'node:assert';
+
+const args = Object.fromEntries(
+  process.argv.slice(2).map(a => {
+    const [k, v] = a.replace(/^--/, '').split('=');
+    return [k, v === undefined ? true : v];
+  })
+);
+const STRICT = Boolean(args.strict);
+const VERBOSE = Boolean(args.verbose);
+
+// ---------------------------------------------------------------------------
+// Imports (the engine may be mid-edit — fail loudly but cleanly)
+// ---------------------------------------------------------------------------
+
+let engine, scoring;
+try {
+  engine = await import('../src/engine/game.js');
+  scoring = await import('../src/engine/scoring.js');
+} catch (err) {
+  console.error('\nFAILED TO IMPORT THE ENGINE — nothing can be checked.\n');
+  console.error(err && err.stack ? err.stack : err);
+  process.exit(2);
+}
+
+const { createGame, holdFestival, move3, endTurn, checkEndGame, calculateFinalScores } = engine;
+const { getLongestChain, getChainBonus } = scoring;
+
+// ---------------------------------------------------------------------------
+// State-building helpers
+// ---------------------------------------------------------------------------
+
+function newGame(playerCount = 2) {
+  const configs = Array.from({ length: playerCount }, (_, i) => ({
+    isHuman: false,
+    name: `P${i}`,
+    aiDifficulty: 'easy',
+  }));
+  return createGame(configs);
+}
+
+/** Wipe every worker off the board so each check starts from a blank slate. */
+function clearWorkers(gs) {
+  for (const id of Object.keys(gs.islands)) {
+    gs.islands[id].workers = {};
+  }
+  return gs;
+}
+
+const isStarter = (gs, islandId) => Boolean(gs.islands[islandId] && gs.islands[islandId].isStarter);
+
+/** Force an island's tile so the VP maths in a check is predictable. */
+function setTile(gs, islandId, { size = 'small', vp = 2 } = {}) {
+  gs.islands[islandId].tile = { isStarter: false, size, vp, image: 'test.png' };
+  return gs.islands[islandId];
+}
+
+function setWorkers(gs, islandId, workers) {
+  gs.islands[islandId].workers = { ...workers };
+}
+
+function addBridge(gs, connectionId, ownerId, cells = []) {
+  const conn = gs.board.connections.find(c => c.id === connectionId);
+  assert.ok(conn, `harness bug: no connection "${connectionId}" on board ${gs.board.name}`);
+  const bridge = { id: `test-bridge-${gs.bridges.length}`, connectionId, ownerId, cells };
+  gs.bridges.push(bridge);
+  return bridge;
+}
+
+function resetTurn(gs, playerIndex = 0) {
+  gs.currentPlayerIndex = playerIndex;
+  gs.turnState = {
+    mainActionDone: false,
+    sideActionDone: false,
+    selectedAction: null,
+    pendingBridgeSelection: null,
+  };
+}
+
+/** A connection with at least one non-starter endpoint, returned as
+ *  { conn, festival, neighbour } where `festival` is the non-starter side. */
+function pickFestivalConnection(gs) {
+  for (const conn of gs.board.connections) {
+    if (!isStarter(gs, conn.to)) return { conn, festival: conn.to, neighbour: conn.from };
+    if (!isStarter(gs, conn.from)) return { conn, festival: conn.from, neighbour: conn.to };
+  }
+  throw new Error('harness bug: no connection touches a non-starter island');
+}
+
+/** A connection whose two endpoints are both non-starter islands (so the
+ *  destination has a size tile and therefore a worker cap). */
+function pickInlandConnection(gs) {
+  const conn = gs.board.connections.find(c => !isStarter(gs, c.from) && !isStarter(gs, c.to));
+  assert.ok(conn, 'harness bug: no connection between two non-starter islands');
+  return conn;
+}
+
+/** N connections that do not touch `islandId`. */
+function pickConnectionsAwayFrom(gs, islandId, n) {
+  const found = gs.board.connections.filter(c => c.from !== islandId && c.to !== islandId).slice(0, n);
+  assert.strictEqual(found.length, n, `harness bug: fewer than ${n} connections avoid island ${islandId}`);
+  return found;
+}
+
+/** Connection ids forming a simple path visiting at least `minIslands` islands. */
+function findChain(gs, minIslands) {
+  const adj = {};
+  for (const c of gs.board.connections) {
+    (adj[c.from] = adj[c.from] || []).push([c.to, c.id]);
+    (adj[c.to] = adj[c.to] || []).push([c.from, c.id]);
+  }
+  let best = null;
+  function dfs(node, visited, edges) {
+    if (best) return;
+    if (visited.size >= minIslands) {
+      best = [...edges];
+      return;
+    }
+    for (const [next, cid] of adj[node] || []) {
+      if (visited.has(next)) continue;
+      visited.add(next);
+      edges.push(cid);
+      dfs(next, visited, edges);
+      if (best) return;
+      edges.pop();
+      visited.delete(next);
+    }
+  }
+  for (const start of Object.keys(adj)) {
+    dfs(start, new Set([start]), []);
+    if (best) break;
+  }
+  assert.ok(best, `harness bug: no path of ${minIslands} islands exists on board ${gs.board.name}`);
+  return best;
+}
+
+const scores = gs => gs.players.map(p => p.score);
+const delta = (before, after) => after.map((s, i) => s - before[i]);
+
+// ---------------------------------------------------------------------------
+// Check runner
+// ---------------------------------------------------------------------------
+
+const results = [];
+
+function check(id, label, fn) {
+  let ok = true;
+  let detail = '';
+  let err = null;
+  try {
+    fn();
+  } catch (e) {
+    ok = false;
+    err = e;
+    // node:assert appends its own "actual !== expected" block; keep our message.
+    detail = (e && e.message ? e.message : String(e)).split('\n\n')[0].trim();
+    if (e instanceof TypeError) detail = `TypeError: ${detail}`;
+  }
+  results.push({ id, label, ok, detail });
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${id.padEnd(4)} ${label}`);
+  if (!ok) {
+    console.log(`         ${detail}`);
+    if (VERBOSE && err && err.stack) {
+      console.log(
+        err.stack
+          .split('\n')
+          .slice(1, 5)
+          .map(l => '           ' + l.trim())
+          .join('\n')
+      );
+    }
+  }
+}
+
+console.log('='.repeat(78));
+console.log('FIREFLY FESTIVAL — RULES CHECKS  (IMPLEMENTATION_PLAN.md section 2)');
+console.log('='.repeat(78));
+console.log('');
+
+// ---------------------------------------------------------------------------
+// D1 — getConnection() called with the wrong argument.
+// Festival crashed as soon as any bridge touched the festival island, and
+// Move 3 crashed on every call, because getConnection(gameState.board, ...)
+// returned null and the caller then read conn.from.
+// ---------------------------------------------------------------------------
+
+check('D1a', 'holdFestival on an island with a bridge attached does not throw', () => {
+  const gs = newGame(2);
+  clearWorkers(gs);
+  const { conn, festival } = pickFestivalConnection(gs);
+  setTile(gs, festival, { size: 'small', vp: 2 });
+  setWorkers(gs, festival, { 0: 1 });
+  addBridge(gs, conn.id, 0);
+  resetTurn(gs, 0);
+
+  holdFestival(gs, festival); // must not throw
+  assert.strictEqual(gs.turnState.mainActionDone, true, 'festival resolved but mainActionDone was not set');
+});
+
+check('D1b', 'move3 along a one-bridge path does not throw', () => {
+  const gs = newGame(2);
+  clearWorkers(gs);
+  const conn = pickInlandConnection(gs);
+  const from = conn.from;
+  const to = conn.to;
+  setTile(gs, from, { size: 'small', vp: 2 });
+  setTile(gs, to, { size: 'small', vp: 2 });
+  setWorkers(gs, from, { 0: 1 });
+  addBridge(gs, conn.id, 0);
+  resetTurn(gs, 0);
+
+  move3(gs, [{ path: [from, to] }]); // must not throw
+  assert.strictEqual(gs.islands[from].workers[0] || 0, 0, `worker did not leave ${from}`);
+  assert.strictEqual(gs.islands[to].workers[0] || 0, 1, `worker did not arrive at ${to}`);
+});
+
+// ---------------------------------------------------------------------------
+// D2 — Festival scoring counted EVERY bridge the player owned anywhere,
+// instead of only bridges touching the festival island.
+// ---------------------------------------------------------------------------
+
+check('D2', 'festival scores only bridges touching the festival island', () => {
+  const gs = newGame(2);
+  clearWorkers(gs);
+  const vp = 2;
+  const { conn, festival } = pickFestivalConnection(gs);
+  setTile(gs, festival, { size: 'small', vp });
+  setWorkers(gs, festival, { 0: 1 });
+
+  addBridge(gs, conn.id, 0); // touches the festival island
+  for (const away of pickConnectionsAwayFrom(gs, festival, 2)) {
+    addBridge(gs, away.id, 0); // elsewhere on the map — must not score
+  }
+  resetTurn(gs, 0);
+
+  const before = scores(gs);
+  holdFestival(gs, festival);
+  const gained = delta(before, scores(gs));
+
+  // 1 worker + 1 touching bridge = 2 pieces. The firefly bonus is 0 because
+  // every other island has been cleared of workers.
+  const expected = 2 * vp;
+  assert.strictEqual(
+    gained[0],
+    expected,
+    `P0 gained ${gained[0]} VP at a festival on ${festival}, expected ${expected} ` +
+      `(${(gained[0] - expected) / vp} extra piece(s) scored — bridges elsewhere are being counted)`
+  );
+});
+
+// ---------------------------------------------------------------------------
+// D3 — Festival scoring iterated the island's workers, so a player with
+// pagoda floors but no worker there scored nothing.
+// ---------------------------------------------------------------------------
+
+check('D3', 'a player with pagoda floors but no worker still scores at a festival', () => {
+  const gs = newGame(2);
+  clearWorkers(gs);
+  const vp = 2;
+  const { festival } = pickFestivalConnection(gs);
+  setTile(gs, festival, { size: 'small', vp });
+  setWorkers(gs, festival, { 0: 2 }); // only P0 has workers here
+  gs.islands[festival].pagoda.floors = [{ playerId: 1 }, { playerId: 1 }]; // P1 owns 2 floors
+  resetTurn(gs, 0);
+
+  const before = scores(gs);
+  holdFestival(gs, festival);
+  const gained = delta(before, scores(gs));
+
+  assert.strictEqual(gained[1], 2 * vp, `P1 (2 pagoda floors, no worker) gained ${gained[1]} VP, expected ${2 * vp}`);
+  assert.strictEqual(gained[0], 2 * vp, `P0 (2 workers) gained ${gained[0]} VP, expected ${2 * vp}`);
+});
+
+// ---------------------------------------------------------------------------
+// D5 — applyEndGameBonuses() in scoring.js is fully written but never called,
+// so the longest-chain bonus (up to 40 VP + 15 for the overall longest) is
+// silently worth zero.
+// ---------------------------------------------------------------------------
+
+check('D5', 'longest-chain bonus is applied by calculateFinalScores()', () => {
+  const gs = newGame(2);
+  clearWorkers(gs);
+  for (const connectionId of findChain(gs, 5)) {
+    addBridge(gs, connectionId, 0); // P0 owns a 5-island chain
+  }
+  gs.players[0].holdsKarasu = false;
+  gs.players[1].holdsKarasu = false;
+
+  const chain = getLongestChain(gs, 0);
+  assert.ok(chain >= 4, `harness bug: built a 5-island chain but scoring.js reports ${chain}`);
+  const chainBonus = getChainBonus(gs, chain);
+  const expected = chainBonus + 15; // table bonus + LONGEST_CHAIN_BONUS for the overall longest
+
+  const before = scores(gs);
+  calculateFinalScores(gs);
+  const gained = delta(before, scores(gs));
+
+  assert.strictEqual(
+    gained[0],
+    expected,
+    `P0 gained ${gained[0]} VP at final scoring, expected ${expected} ` +
+      `(chain of ${chain} islands = ${chainBonus} VP, +15 for the overall longest). ` +
+      `applyEndGameBonuses() in src/engine/scoring.js is probably still unimported.`
+  );
+  assert.strictEqual(gained[1], 0, `P1 has no bridges but gained ${gained[1]} VP`);
+});
+
+// ---------------------------------------------------------------------------
+// D6 — Majority ties were rejected. The rules: "Ties DO count — you don't need
+// an absolute majority, provided no-one has more pieces than you."
+// ---------------------------------------------------------------------------
+
+check('D6', 'on a tied island both tied players may hold the festival', () => {
+  const failures = [];
+  for (const caller of [0, 1]) {
+    const gs = newGame(2);
+    clearWorkers(gs);
+    const { festival } = pickFestivalConnection(gs);
+    setTile(gs, festival, { size: 'small', vp: 2 });
+    setWorkers(gs, festival, { 0: 2, 1: 2 }); // dead tie, 2 pieces each
+    resetTurn(gs, caller);
+    try {
+      holdFestival(gs, festival);
+    } catch (err) {
+      failures.push(`P${caller} was refused: ${err.message}`);
+    }
+  }
+  assert.strictEqual(failures.length, 0, failures.join(' | '));
+});
+
+// ---------------------------------------------------------------------------
+// D7 — destIsland.workerCap does not exist on a board island object, so
+// `count > undefined` was always false and caps were never enforced.
+// The cap must come from ISLAND_SIZES[tile.size].workerCap. A 'small' island
+// caps at 4, and 4 workers of the mover's own colour is full under either
+// reading of Q3 (per-player or total).
+// ---------------------------------------------------------------------------
+
+check('D7', 'worker cap is enforced — moving onto a full island is rejected', () => {
+  const gs = newGame(2);
+  clearWorkers(gs);
+  const conn = pickInlandConnection(gs);
+  const from = conn.from;
+  const to = conn.to;
+  setTile(gs, from, { size: 'small', vp: 2 });
+  setTile(gs, to, { size: 'small', vp: 2 }); // workerCap 4
+  setWorkers(gs, to, { 0: 4 }); // full
+  setWorkers(gs, from, { 0: 1 });
+  addBridge(gs, conn.id, 0);
+  resetTurn(gs, 0);
+
+  let thrown = null;
+  try {
+    move3(gs, [{ path: [from, to] }]);
+  } catch (err) {
+    thrown = err;
+  }
+
+  assert.ok(thrown, `move onto a full island (${to}: 4 workers, cap 4) was ACCEPTED — worker caps are not enforced`);
+  // Distinguish a genuine cap rejection from an unrelated crash (e.g. D1).
+  assert.ok(
+    /cap|full/i.test(thrown.message),
+    `move was rejected, but not because of the worker cap: "${thrown.message}"`
+  );
+  assert.strictEqual(gs.islands[to].workers[0], 4, 'rejected move still mutated the destination island');
+  assert.strictEqual(gs.islands[from].workers[0], 1, 'rejected move still removed the worker from the source island');
+});
+
+// ---------------------------------------------------------------------------
+// D12 — End of game must complete the round: "Complete the current round so all
+// players have taken equal turns." checkEndGame() currently sets gameOver
+// immediately, so in a 2-player game a trigger on P0's turn robs P1 of a turn.
+// The check is behavioural, so it does not care what the new flag is named.
+// ---------------------------------------------------------------------------
+
+check('D12', 'game end completes the round so all players get equal turns', () => {
+  const gs = newGame(2);
+  resetTurn(gs, 0); // P0 (the start player) triggers the end
+  gs.sorinSupply = 0; // end-game condition 1
+  checkEndGame(gs);
+
+  assert.strictEqual(
+    gs.gameOver,
+    false,
+    "gameOver was set the instant the condition fired, on the start player's turn — " +
+      'P1 never gets a final turn. Expected the end to be flagged and gameOver deferred.'
+  );
+
+  endTurn(gs); // -> P1's final turn
+  assert.strictEqual(gs.currentPlayerIndex, 1, 'endTurn did not pass play to P1');
+  assert.strictEqual(gs.gameOver, false, 'gameOver was set before P1 had taken their final turn');
+
+  endTurn(gs); // -> round complete, play returns to the start player
+  assert.strictEqual(gs.gameOver, true, 'the round completed but gameOver was never set — the game would not end');
+  assert.ok(gs.gameOverReason, 'gameOver is set but gameOverReason is null');
+});
+
+// ---------------------------------------------------------------------------
+// Summary
+// ---------------------------------------------------------------------------
+
+const passed = results.filter(r => r.ok).length;
+const failed = results.length - passed;
+
+console.log('');
+console.log('-'.repeat(78));
+console.log(
+  `${passed}/${results.length} checks passed` +
+    (failed ? `  —  FAILING: ${results.filter(r => !r.ok).map(r => r.id).join(', ')}` : '')
+);
+console.log('-'.repeat(78));
+if (failed) {
+  console.log('A FAIL here is a live defect from IMPLEMENTATION_PLAN.md section 2, not a');
+  console.log('broken test. Re-run after each engine change to see the tally move.');
+}
+console.log('');
+
+process.exit(STRICT && failed ? 1 : 0);

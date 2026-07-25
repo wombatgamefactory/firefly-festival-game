@@ -1,0 +1,49 @@
+Card#,Version,Qty,Needed,Discussion,@Background,Group,Criteria,Qty,VP
+A1,1,1,1,,,Architect,"Build a Bridge this length, or longer.",2,3
+A2,1,1,1,,,Architect,"Build a Bridge this length, or longer.",3,4
+A3,1,1,1,,,Architect,"Build a Bridge this length, or longer.",4,5
+A4,1,1,1,,,Architect,"Build a Bridge this length, or longer.",5,7
+A5,1,1,1,,,Architect,"Build a Bridge this length, or longer.",6,9
+A6,1,1,1,,,Architect,"Build a Bridge this length, or longer.",7,11
+B1,1,1,1,,,Diversity,"Have Workers on this many islands, or more.",4,3
+B1,1,1,1,,,Diversity,"Have Workers on this many islands, or more.",5,4
+B1,1,1,1,,,Diversity,"Have Workers on this many islands, or more.",6,5
+B1,1,1,1,,,Diversity,"Have Workers on this many islands, or more.",7,7
+B1,1,1,1,,,Diversity,"Have Workers on this many islands, or more.",8,9
+B1,1,1,1,,,Diversity,"Have Workers on this many islands, or more.",9,11
+C1,1,1,1,,,Empire,"Have a pagoda on this many islands, or more.",2,3
+C2,1,1,1,,,Empire,"Have a pagoda on this many islands, or more.",3,4
+C3,1,1,1,,,Empire,"Have a pagoda on this many islands, or more.",4,5
+C4,1,1,1,,,Empire,"Have a pagoda on this many islands, or more.",5,7
+C5,1,1,1,,,Empire,"Have a pagoda on this many islands, or more.",6,9
+C6,1,1,1,,,Empire,"Have a pagoda on this many islands, or more.",7,11
+D1,1,1,1,Deprecated,,Infrastructure,"Build this many Bridges, or more.",3,3
+D2,1,1,1,Deprecated,,Infrastructure,"Build this many Bridges, or more.",4,4
+D3,1,1,1,Deprecated,,Infrastructure,"Build this many Bridges, or more.",5,5
+D4,1,1,1,Deprecated,,Infrastructure,"Build this many Bridges, or more.",6,7
+D5,1,1,1,Deprecated,,Infrastructure,"Build this many Bridges, or more.",7,9
+D6,1,1,1,Deprecated,,Infrastructure,"Build this many Bridges, or more.",8,11
+E1,1,1,1,,,Merchant,"Have this many coins, or more.",8,3
+E2,1,1,1,,,Merchant,"Have this many coins, or more.",10,4
+E3,1,1,1,,,Merchant,"Have this many coins, or more.",12,5
+E4,1,1,1,,,Merchant,"Have this many coins, or more.",14,7
+E5,1,1,1,,,Merchant,"Have this many coins, or more.",16,9
+E6,1,1,1,,,Merchant,"Have this many coins, or more.",18,11
+F1,1,1,1,,,Hubs,Have this many bridges from 1 island,2,3
+F2,1,1,1,,,Hubs,Have this many bridges from 1 island,3,4
+F3,1,1,1,,,Hubs,Have this many bridges from 1 island,4,5
+F4,1,1,1,,,Hubs,Have this many bridges from 1 island,3 x2,7
+F5,1,1,1,,,Hubs,Have this many bridges from 1 island,4 x2,9
+F6,1,1,1,,,Hubs,Have this many bridges from 1 island,5,11
+G1,1,1,1,,,Tower,"Have a pagoda floor of this height, or higher.",2,3
+G2,1,1,1,,,Tower,"Have a pagoda floor of this height, or higher.",3,4
+G3,1,1,1,,,Tower,"Have a pagoda floor of this height, or higher.",3 x2,5
+G4,1,1,1,,,Tower,"Have a pagoda floor of this height, or higher.",4,7
+G5,1,1,1,,,Tower,"Have a pagoda floor of this height, or higher.",4 x2,9
+G6,1,1,1,,,Tower,"Have a pagoda floor of this height, or higher.",5,11
+H1,1,1,1,Deprecated,,Ready to Go!,Have this many workers on the starting islands,6,3
+H2,1,1,1,Deprecated,,Ready to Go!,Have this many workers on the starting islands,7,4
+H3,1,1,1,Deprecated,,Ready to Go!,Have this many workers on the starting islands,8,5
+H4,1,1,1,Deprecated,,Ready to Go!,Have this many workers on the starting islands,9,7
+H5,1,1,1,Deprecated,,Ready to Go!,Have this many workers on the starting islands,10,9
+H6,1,1,1,Deprecated,,Ready to Go!,Have this many workers on the starting islands,12,11

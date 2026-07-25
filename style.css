@@ -345,13 +345,331 @@ select:focus {
   font-weight: 600;
 }
 
-/* Goal cards */
+/* ---------------------------------------------------------------------------
+   Goal Zone — the lower board: public goal stacks, private goal hand, the
+   Crow's space and the Lucky Fish track.
+   --------------------------------------------------------------------------- */
+
+.ff-goal-zone-note {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  font-style: italic;
+  margin-bottom: var(--spacing-sm);
+}
+
 .ff-goal-stack {
   background: var(--bg-card);
   border: 1px solid var(--border);
+  border-left: 3px solid var(--border-light);
   border-radius: var(--radius-md);
-  padding: var(--spacing-md);
-  min-height: 180px;
+  padding: var(--spacing-sm) var(--spacing-md);
+  margin-bottom: var(--spacing-sm);
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+.ff-goal-stack--met {
+  border-left-color: #2fd07a;
+  box-shadow: 0 0 8px rgba(47, 208, 122, 0.18);
+}
+
+.ff-goal-stack--unmet {
+  border-left-color: var(--border-light);
+}
+
+.ff-goal-stack--spent {
+  opacity: 0.5;
+}
+
+/* Clickable only while the Public Goal action mode is open */
+.ff-goal-stack--claimable {
+  cursor: pointer;
+  border-color: #2fd07a;
+  background: rgba(47, 208, 122, 0.08);
+}
+
+.ff-goal-stack--claimable:hover {
+  background: rgba(47, 208, 122, 0.18);
+  box-shadow: 0 0 12px rgba(47, 208, 122, 0.4);
+}
+
+.ff-goal-stack-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+}
+
+.ff-goal-stack-name {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--cream);
+}
+
+.ff-goal-badge {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.6rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 1px 6px;
+  border-radius: 8px;
+  white-space: nowrap;
+}
+
+.ff-goal-badge--met {
+  background: rgba(47, 208, 122, 0.2);
+  border: 1px solid #2fd07a;
+  color: #6fe7a8;
+}
+
+.ff-goal-badge--unmet {
+  background: rgba(20, 18, 15, 0.6);
+  border: 1px solid var(--border-light);
+  color: var(--text-muted);
+}
+
+.ff-goal-badge--spent {
+  background: rgba(20, 18, 15, 0.6);
+  border: 1px solid var(--border-light);
+  color: var(--text-muted);
+}
+
+.ff-goal-stack-text {
+  color: var(--text);
+  font-size: 0.78rem;
+  margin: 3px 0;
+}
+
+.ff-goal-stack-target {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-sm);
+  margin: 2px 0;
+}
+
+.ff-goal-threshold {
+  font-family: 'Oswald', sans-serif;
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--cream);
+  line-height: 1;
+}
+
+.ff-goal-vp {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--gold);
+}
+
+.ff-goal-progress-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-dark);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  margin: 4px 0 3px;
+}
+
+.ff-goal-progress-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--copper);
+}
+
+.ff-goal-progress-bar > span.ff-goal-progress-fill--met {
+  background: #2fd07a;
+}
+
+.ff-goal-progress-text {
+  font-size: 0.72rem;
+  color: var(--gold);
+}
+
+.ff-goal-stack-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  margin-top: 4px;
+  font-size: 0.68rem;
+}
+
+.ff-goal-reward {
+  font-family: 'Oswald', sans-serif;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--copper-light);
+  border: 1px solid var(--copper);
+  border-radius: var(--radius-sm);
+  padding: 0 5px;
+}
+
+.ff-goal-remaining {
+  color: var(--text-muted);
+}
+
+/* Private goal hand */
+.ff-private-goal {
+  background: var(--bg-card);
+  border: 1px dashed var(--border-light);
+  border-radius: var(--radius-md);
+  padding: var(--spacing-sm) var(--spacing-md);
+  margin-bottom: var(--spacing-sm);
+  font-size: 0.8rem;
+}
+
+.ff-placeholder-note {
+  color: var(--silver);
+  font-size: 0.72rem;
+}
+
+/* Crow board space */
+.ff-crow-space {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--spacing-sm) var(--spacing-md);
+  font-size: 0.8rem;
+}
+
+.ff-crow-space--held {
+  border-color: var(--copper);
+}
+
+.ff-crow-line {
+  color: var(--cream);
+  margin-bottom: 2px;
+}
+
+.ff-crow-cost {
+  color: #e2725b;
+}
+
+.ff-crow-free {
+  color: #6fe7a8;
+}
+
+/* Lucky Fish track */
+.ff-fish-track {
+  display: flex;
+  gap: var(--spacing-xs);
+  margin-bottom: var(--spacing-sm);
+}
+
+.ff-fish-slot {
+  flex: 1;
+  text-align: center;
+  padding: var(--spacing-xs);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+}
+
+.ff-fish-slot--next {
+  border-color: var(--gold);
+  box-shadow: 0 0 8px rgba(212, 168, 67, 0.25);
+}
+
+.ff-fish-slot--taken {
+  background: var(--bg-mid);
+  opacity: 0.8;
+}
+
+.ff-fish-slot-cost {
+  font-family: 'Oswald', sans-serif;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--gold);
+  line-height: 1;
+}
+
+.ff-fish-slot-cost span {
+  font-size: 0.6rem;
+  color: var(--text-muted);
+}
+
+.ff-fish-slot-owner {
+  font-size: 0.65rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+/* Claim lists inside the side-action panels */
+.ff-claim-list {
+  list-style: none;
+  margin: 0 0 var(--spacing-sm) 0;
+  padding: 0;
+  font-size: 0.85rem;
+}
+
+.ff-claim-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-sm);
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.ff-claim-row:last-child {
+  border-bottom: none;
+}
+
+.ff-claim-row--spent {
+  opacity: 0.45;
+}
+
+.ff-claim-name {
+  font-family: 'Oswald', sans-serif;
+  letter-spacing: 0.05em;
+  color: var(--cream);
+  min-width: 8em;
+}
+
+.ff-claim-name em {
+  color: var(--gold);
+  font-style: normal;
+}
+
+.ff-claim-detail {
+  flex: 1;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.ff-claim-row--met .ff-claim-detail {
+  color: var(--text);
+}
+
+.ff-claim-buttons {
+  display: flex;
+  gap: var(--spacing-xs);
+}
+
+/* "FREE" flag on an action button backed by a pending entitlement */
+.ff-action-button--bonus {
+  position: relative;
+  border-color: var(--gold) !important;
+  box-shadow: 0 0 10px rgba(212, 168, 67, 0.35);
+}
+
+.ff-action-bonus-flag {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.55rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 0 4px;
+  border-radius: 6px;
+  background: var(--gold);
+  color: #16130f;
 }
 
 .ff-goal-card {
@@ -368,35 +686,195 @@ select:focus {
   justify-content: center;
 }
 
-/* Setup screen */
+/* ============================================================
+   Splash / setup screen
+   ============================================================ */
+
+.ff-visually-hidden {
+  position: absolute;
+  width: 1px; height: 1px;
+  margin: -1px; padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 .ff-setup {
+  position: relative;
   display: flex;
   flex-direction: column;
-  justify-content: center;
   align-items: center;
   width: 100%;
-  height: 100%;
-  background: linear-gradient(135deg, var(--bg-dark) 0%, var(--bg-mid) 100%);
-  padding: var(--spacing-xl);
+  min-height: 100%;
+  padding: clamp(16px, 4vh, 48px) var(--spacing-xl) 40px;
+  background: var(--bg-dark);
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
-.ff-setup__title {
-  text-align: center;
-  margin-bottom: var(--spacing-xl);
+/* Night-festival photo, pushed right back so it reads as atmosphere, not content */
+.ff-setup__sky {
+  position: fixed;
+  inset: 0;
+  background:
+    radial-gradient(ellipse at 50% 0%, rgba(212, 168, 67, 0.16), transparent 62%),
+    linear-gradient(180deg, rgba(22, 19, 15, 0.78) 0%, rgba(22, 19, 15, 0.93) 55%, var(--bg-dark) 100%),
+    url('images/splash_bg.jpg') center 22% / cover no-repeat;
+  z-index: 0;
+  pointer-events: none;
 }
 
-.ff-setup__intro {
+/* --- drifting fireflies --- */
+.ff-setup__motes {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.ff-firefly {
+  position: absolute;
+  left: var(--x);
+  bottom: -12px;
+  width: var(--size);
+  height: var(--size);
+  border-radius: 50%;
+  background: var(--gold);
+  box-shadow: 0 0 8px 2px rgba(212, 168, 67, 0.75);
+  opacity: 0;
+  animation: ff-rise calc(var(--dur) * 2.6) linear var(--delay) infinite;
+}
+
+@keyframes ff-rise {
+  0%   { transform: translate(0, 0) scale(0.7); opacity: 0; }
+  12%  { opacity: 0.9; }
+  50%  { transform: translate(28px, -46vh) scale(1); opacity: 0.65; }
+  88%  { opacity: 0.5; }
+  100% { transform: translate(-14px, -96vh) scale(0.6); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ff-firefly { animation: none; opacity: 0.5; }
+}
+
+.ff-setup__stage {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 640px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* --- hero art (the title is part of the artwork) --- */
+.ff-setup__hero {
+  width: 100%;
+  margin: 0 0 var(--spacing-lg);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 1px solid rgba(212, 168, 67, 0.35);
+  box-shadow:
+    0 0 0 1px rgba(0, 0, 0, 0.6),
+    0 18px 50px rgba(0, 0, 0, 0.75),
+    0 0 90px rgba(212, 168, 67, 0.14);
+}
+
+.ff-setup__hero img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.ff-setup__tagline {
+  max-width: 30rem;
+  margin: 0 0 var(--spacing-lg);
   text-align: center;
+  font-family: 'Crimson Pro', serif;
+  font-size: 1.05rem;
+  line-height: 1.5;
+  color: var(--cream);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8);
+}
+
+/* --- box-back style stat strip --- */
+.ff-setup__facts {
+  display: flex;
+  gap: var(--spacing-xl);
+  list-style: none;
+  margin: 0 0 var(--spacing-xl);
+  padding: 0 0 var(--spacing-lg);
+  border-bottom: 1px solid var(--border);
+  width: 100%;
+  justify-content: center;
+}
+
+.ff-setup__facts li {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.ff-setup__facts strong {
+  font-family: 'Oswald', sans-serif;
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: var(--gold);
+  line-height: 1;
+}
+
+.ff-setup__facts span {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
   color: var(--text-muted);
-  font-size: 0.9rem;
-  margin-top: var(--spacing-sm);
+}
+
+/* --- the configuration card --- */
+.ff-setup__panel {
+  width: 100%;
+  background: rgba(30, 26, 20, 0.82);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: var(--spacing-xl);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+}
+
+.ff-setup__hint {
+  margin: var(--spacing-md) 0 0;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.ff-setup__credit {
+  margin: var(--spacing-xl) 0 0;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--text-muted);
+  text-align: center;
 }
 
 .ff-setup__section {
   margin-bottom: var(--spacing-xl);
   max-width: 600px;
   width: 100%;
+}
+
+.ff-setup__section:last-of-type { margin-bottom: var(--spacing-lg); }
+
+@media (max-width: 560px) {
+  .ff-setup__facts { gap: var(--spacing-lg); }
+  .ff-setup__panel { padding: var(--spacing-lg) var(--spacing-md); }
+  .ff-setup__tagline { font-size: 0.95rem; }
 }
 
 .ff-setup__label {
@@ -496,7 +974,7 @@ select:focus {
   transition: all 0.2s ease;
 }
 
-.ff-setup__color-dot:hover {
+.ff-setup__color-dot:hover:not(.ff-setup__color-dot--disabled) {
   transform: scale(1.15);
 }
 
@@ -505,20 +983,55 @@ select:focus {
   box-shadow: 0 0 8px rgba(240, 230, 211, 0.5);
 }
 
+.ff-setup__color-dot--disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
 .ff-setup__actions {
   display: flex;
-  gap: var(--spacing-md);
-  justify-content: center;
-  margin-top: var(--spacing-xl);
+  flex-direction: column;
+  align-items: stretch;
+  margin-top: var(--spacing-lg);
   max-width: 600px;
   width: 100%;
 }
 
+/* The one clear call to action on the page — lantern-gold, and it glows. */
 .ff-setup__button {
-  flex: 1;
+  width: 100%;
   padding: var(--spacing-md) var(--spacing-lg);
-  font-size: 1rem;
+  font-family: 'Oswald', sans-serif;
+  font-size: 1.05rem;
   font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: #21180c;
+  background: linear-gradient(180deg, var(--copper-light) 0%, var(--copper) 55%, #a85c2c 100%);
+  border: 1px solid var(--gold);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.2s ease, filter 0.2s ease;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 226, 176, 0.5),
+    0 6px 18px rgba(0, 0, 0, 0.5),
+    0 0 26px rgba(212, 168, 67, 0.22);
+}
+
+.ff-setup__button:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 226, 176, 0.6),
+    0 8px 22px rgba(0, 0, 0, 0.55),
+    0 0 40px rgba(212, 168, 67, 0.42);
+}
+
+.ff-setup__button:active { transform: translateY(1px); filter: brightness(0.96); }
+
+.ff-setup__button:focus-visible {
+  outline: 2px solid var(--cream);
+  outline-offset: 3px;
 }
 
 /* End screen */
@@ -616,11 +1129,288 @@ select:focus {
   transform: translateY(0);
 }
 
-.ff-action-button:disabled {
+.ff-action-button:disabled,
+.ff-action-button.disabled {
   background: var(--bg-light);
   border-color: var(--border);
+  color: var(--text-muted);
+  opacity: 0.4;
+  filter: grayscale(1);
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+.ff-action-button.disabled:hover {
+  background: var(--bg-light);
+  border-color: var(--border);
+  transform: none;
+  box-shadow: none;
+}
+
+/* End Turn row — separated from the 8 action buttons */
+.ff-turn-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--spacing-md);
+  margin-top: var(--spacing-sm);
+  padding-top: var(--spacing-sm);
+  border-top: 1px solid var(--border);
+}
+
+.ff-turn-controls-hint {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.ff-end-turn-button {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.8rem;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: var(--spacing-sm) var(--spacing-lg);
+  background: var(--bg-mid);
+  border: 2px solid var(--copper);
+  border-radius: var(--radius-md);
+  color: var(--cream);
+  cursor: pointer;
+}
+
+.ff-end-turn-button:hover:not(:disabled):not(.disabled) {
+  background: var(--copper);
+  border-color: var(--copper-light);
+}
+
+.ff-end-turn-button:disabled,
+.ff-end-turn-button.disabled {
+  background: var(--bg-light);
+  border-color: var(--border);
+  color: var(--text-muted);
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+/* ---------------------------------------------------------------------------
+   Multi-step action panel (Move 3, Recruit workers)
+   --------------------------------------------------------------------------- */
+
+.ff-action-panel {
+  background: var(--bg-card);
+  border: 1px solid var(--copper);
+  border-radius: var(--radius-md);
+  padding: var(--spacing-md);
+  margin-top: var(--spacing-sm);
+}
+
+.ff-action-panel-header {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--spacing-md);
+  margin-bottom: var(--spacing-sm);
+}
+
+.ff-action-panel-title {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.95rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--copper-light);
+}
+
+.ff-move-counter {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.9rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--gold);
+}
+
+.ff-move-coins {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.ff-action-panel-note {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin-bottom: var(--spacing-sm);
+}
+
+.ff-action-panel-note em {
+  color: var(--gold);
+}
+
+.ff-move-list {
+  list-style: none;
+  margin: 0 0 var(--spacing-sm) 0;
+  padding: 0;
+  font-size: 0.85rem;
+}
+
+.ff-move-list-empty {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.ff-move-list-item {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-sm);
+  padding: 2px 0;
+}
+
+.ff-move-list-index {
+  color: var(--text-muted);
+  min-width: 1.4em;
+}
+
+.ff-move-list-path {
+  color: var(--cream);
+  font-family: 'Oswald', sans-serif;
+  letter-spacing: 0.04em;
+}
+
+.ff-move-list-cost {
+  color: var(--gold);
+  font-size: 0.8rem;
+}
+
+.ff-action-panel-buttons {
+  display: flex;
+  gap: var(--spacing-sm);
+  flex-wrap: wrap;
+}
+
+.ff-panel-button {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.78rem;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: var(--spacing-sm) var(--spacing-lg);
+  background: var(--bg-mid);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.ff-panel-button:hover:not(:disabled) {
+  background: var(--bg-light);
+  border-color: var(--copper);
+  color: var(--cream);
+}
+
+.ff-panel-button--primary {
+  border-color: var(--copper);
+  color: var(--cream);
+}
+
+.ff-panel-button--primary:hover:not(:disabled) {
+  background: var(--copper);
+}
+
+.ff-panel-button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* Toll / status badges drawn on islands during Move 3 */
+.ff-move-badge {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  z-index: 5;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  pointer-events: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+.ff-move-badge--free {
+  background: rgba(30, 132, 73, 0.9);
+  color: var(--cream);
+  border: 1px solid #2fd07a;
+}
+
+.ff-move-badge--toll {
+  background: rgba(196, 114, 58, 0.92);
+  color: var(--cream);
+  border: 1px solid var(--gold);
+}
+
+.ff-move-badge--blocked {
+  background: rgba(20, 18, 15, 0.88);
+  color: var(--text-muted);
+  border: 1px solid var(--border-light);
+}
+
+.ff-move-badge--source {
+  background: rgba(212, 168, 67, 0.92);
+  color: #16130f;
+  border: 1px solid var(--gold);
+}
+
+.ff-move-delta {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  z-index: 5;
+  min-width: 22px;
+  padding: 1px 5px;
+  border-radius: 10px;
+  background: rgba(20, 18, 15, 0.9);
+  border: 1px solid var(--gold);
+  color: var(--gold);
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-align: center;
+  pointer-events: none;
+}
+
+/* Current turn status block (left panel) */
+.ff-turn-status {
+  background: var(--bg-card);
+  border: 1px solid var(--copper);
+  border-radius: var(--radius-md);
+  padding: var(--spacing-md);
+  margin-bottom: var(--spacing-md);
+}
+
+.ff-turn-status-title {
+  font-size: 0.9rem;
+  margin-bottom: var(--spacing-xs);
+}
+
+.ff-turn-status-player {
+  font-family: 'Oswald', sans-serif;
+  font-size: 1rem;
+  font-weight: 600;
+  margin-bottom: var(--spacing-sm);
+}
+
+.ff-turn-flag {
+  font-weight: 600;
+  font-size: 0.8rem;
+}
+
+.ff-turn-flag--available {
+  color: var(--gold);
+}
+
+.ff-turn-flag--used {
+  color: var(--text-muted);
+  text-decoration: line-through;
 }
 
 .ff-action-icon {
