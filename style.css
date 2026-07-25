@@ -259,16 +259,69 @@ select:focus {
   }
 }
 
-@media (max-width: 1100px) {
-  .ff-game {
-    grid-template-columns: 1fr;
-    overflow-y: auto;
-  }
+/* ---------------------------------------------------------------------------
+   Tablets — four columns on an iPad leave the map a letterbox. Below 1400px the
+   action column stops being a column: it unwraps into a strip under the board,
+   and every pixel that buys goes to the map.
+   --------------------------------------------------------------------------- */
 
-  .ff-board-area {
-    min-height: 65vh;
+/* Landscape: player details and goals still flank the map, actions run beneath */
+@media (max-width: 1400px) and (orientation: landscape) {
+  .ff-game {
+    grid-template-columns: 200px minmax(0, 1fr) 215px;
+    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "players board   goals"
+      "actions actions actions";
   }
 }
+
+/* Portrait: nothing flanks the map — it takes the full width, the action strip
+   sits under it, and the two reference columns share the space below. */
+@media (max-width: 1400px) and (orientation: portrait) {
+  .ff-game {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto minmax(150px, 0.5fr);
+    grid-template-areas:
+      "board   board"
+      "actions actions"
+      "players goals";
+  }
+}
+
+/* Below tablet width the two reference columns no longer fit side by side */
+@media (max-width: 700px) {
+  .ff-game {
+    grid-template-columns: minmax(0, 1fr);
+    /* Floors go on the TRACKS, never on the panels: every region here is its
+       own scroll container, so its automatic minimum size is zero and grid is
+       free to squeeze it to nothing and let its contents spill out — and
+       .ff-board-area's own `min-height: 0`, which it needs everywhere else,
+       beats anything set on the element. With floors on the tracks the rows
+       keep their height and .ff-game scrolls. */
+    grid-template-rows:
+      minmax(45vh, 1fr)
+      min-content
+      minmax(180px, auto)
+      minmax(180px, auto);
+    grid-template-areas:
+      "board"
+      "actions"
+      "players"
+      "goals";
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 1400px) {
+  .ff-column--players { grid-area: players; }
+  .ff-board-area      { grid-area: board; }
+  .ff-column--goals   { grid-area: goals; }
+  .ff-column--actions { grid-area: actions; }
+}
+
+/* The strip's own styling is at the very foot of this file: it restyles the
+   action column, and those desktop rules come later, at equal specificity. */
 
 /* Board area — the map now owns the full height of the page */
 .ff-board-area {
@@ -3309,4 +3362,197 @@ svg.ff-board {
   color: var(--cream);
   background: rgba(120, 30, 30, 0.95);
   border-color: rgba(226, 114, 91, 0.7);
+}
+
+/* ---------------------------------------------------------------------------
+   TABLET ACTION STRIP
+   Below 1400px the action column is laid out as a row under the map (see the
+   layout media queries near the top of this file). These rules must sit at the
+   foot of the stylesheet: they override the action column's desktop rules at
+   equal specificity, so the cascade is doing the work.
+   --------------------------------------------------------------------------- */
+
+@media (max-width: 1400px) {
+  /* The action column, unwrapped: whose turn it is on the left, the eight
+     action buttons across the middle, Undo / End Turn on the right. Any open
+     panel spans the full width above them. */
+  .ff-action-column {
+    display: grid;
+    grid-template-columns: 150px minmax(0, 1fr) 185px;
+    /* The panel row is the only stretchy one: when the strip hits its cap it is
+       what gives, and it scrolls inside itself. Leave all three rows `auto` and
+       grid squeezes the panel's TRACK without resizing the panel — it then
+       spills over the action buttons underneath it. */
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "mode  mode  mode"
+      "panel panel panel"
+      "turn  menu  controls";
+    align-items: start;
+    gap: var(--spacing-xs) var(--spacing-sm);
+    padding: var(--spacing-sm);
+    max-height: 42vh;
+  }
+
+  /* The heading named a column that no longer exists, and the strip has no
+     vertical space to spare */
+  .ff-action-column .ff-column-title { display: none; }
+
+  /* Undo the column's side margins — the strip's own padding does that job */
+  .ff-action-column > *:not(.ff-column-title):not(.ff-turn-controls) {
+    margin-left: 0;
+    margin-right: 0;
+  }
+
+  .ff-action-column #actionModeInfo { grid-area: mode; margin-bottom: 0; }
+
+  /* Move 3 / Recruit / Crow open in here. It fills its row rather than sizing
+     to its content, so a long panel scrolls instead of overflowing the strip. */
+  .ff-action-column #actionPanel {
+    grid-area: panel;
+    align-self: stretch;
+    min-height: 0;
+    max-height: none;
+  }
+
+  /* An open panel now has a wide row rather than a narrow column, so it reads
+     across: what it is, what to do, and its buttons on the right. Scoped off
+     .ff-modal-host so the goal / fish panels keep their centred modal layout. */
+  .ff-action-column #actionPanel:not(.ff-modal-host) .ff-action-panel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--spacing-xs) var(--spacing-md);
+    margin-top: 0;
+    padding: var(--spacing-xs) var(--spacing-sm);
+  }
+
+  .ff-action-column #actionPanel:not(.ff-modal-host) .ff-action-panel-header {
+    flex-direction: row;
+    align-items: baseline;
+    gap: var(--spacing-sm);
+    margin-bottom: 0;
+  }
+
+  .ff-action-column #actionPanel:not(.ff-modal-host) .ff-action-panel-note {
+    flex: 1 1 240px;
+    margin-bottom: 0;
+  }
+
+  /* Lists want the full width under the header rather than a share of the row */
+  .ff-action-column #actionPanel:not(.ff-modal-host) .ff-move-list,
+  .ff-action-column #actionPanel:not(.ff-modal-host) .ff-claim-list {
+    flex: 1 0 100%;
+    margin-bottom: 0;
+  }
+
+  .ff-action-column #actionPanel:not(.ff-modal-host) .ff-action-panel-buttons,
+  .ff-action-column #actionPanel:not(.ff-modal-host) .ff-claim-buttons {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--spacing-sm);
+    margin-left: auto;
+  }
+
+  .ff-action-column #turnInfo {
+    grid-area: turn;
+    margin-bottom: 0;
+  }
+
+  .ff-action-column .ff-action-menu {
+    grid-area: menu;
+    display: flex;
+    gap: var(--spacing-sm);
+  }
+
+  .ff-action-column .ff-action-group {
+    flex: 1 1 0;
+    margin-bottom: 0;
+    min-width: 0;
+  }
+
+  /* Four buttons across instead of four down */
+  .ff-action-column .ff-action-buttons {
+    flex-direction: row;
+  }
+
+  /* Icon over label. The rules line is the first thing to go: it is what makes
+     a button 56px tall, and that height comes straight out of the map. The
+     text is still on the button's tooltip. */
+  .ff-action-column .ff-action-button {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "icon"
+      "label";
+    justify-items: center;
+    text-align: center;
+    row-gap: 0;
+    padding: var(--spacing-xs) 2px;
+  }
+
+  /* Sideways nudge on hover would push its neighbour; lift it instead */
+  .ff-action-column .ff-action-button:hover:not(:disabled) {
+    transform: translateY(-2px);
+  }
+
+  .ff-action-column .ff-action-desc { display: none; }
+
+  .ff-action-column .ff-action-icon {
+    width: 38px;
+    height: 38px;
+  }
+
+  .ff-action-column .ff-action-label { font-size: 0.72rem; }
+
+  /* The fish ladder lies down too: one player per cell, wrapping */
+  .ff-action-column .ff-fish-strip {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px var(--spacing-sm);
+    margin-top: var(--spacing-xs);
+  }
+
+  .ff-action-column .ff-fish-strip-head {
+    flex: 1 0 100%;
+    margin-bottom: 0;
+  }
+
+  .ff-action-column .ff-fish-row { padding: 0; }
+
+  /* No longer the foot of a scrolling column, so it stops sticking */
+  .ff-action-column .ff-turn-controls {
+    grid-area: controls;
+    position: static;
+    margin-top: 0;
+    padding: 0;
+    background: none;
+    border-top: none;
+  }
+}
+
+/* Phone-width strip: 150px + 185px of side columns leaves the buttons nothing,
+   so the action row goes full width and the turn banner / turn controls share
+   a line under it. */
+@media (max-width: 700px) {
+  .ff-action-column {
+    grid-template-columns: minmax(0, 1fr) 170px;
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "mode  mode"
+      "panel panel"
+      "menu  menu"
+      "turn  controls";
+    /* The page scrolls at this width, so the strip shows in full rather than
+       becoming a second scroll area inside it */
+    max-height: none;
+  }
+
+  /* Main action over side action rather than beside it */
+  .ff-action-column .ff-action-menu { flex-wrap: wrap; }
+  .ff-action-column .ff-action-group { flex: 1 1 260px; }
 }
