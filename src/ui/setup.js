@@ -52,7 +52,7 @@ export function renderSetupScreen(container, onGameStart) {
 
           <div class="ff-setup__section">
             <label class="ff-setup__switch" for="randomiseWaterRewards">
-              <input type="checkbox" id="randomiseWaterRewards" class="ff-setup__switch-input" />
+              <input type="checkbox" id="randomiseWaterRewards" class="ff-setup__switch-input" checked />
               <span class="ff-setup__switch-track" aria-hidden="true"><span class="ff-setup__switch-thumb"></span></span>
               <span class="ff-setup__switch-text">
                 <strong>Randomise water rewards</strong>
@@ -272,8 +272,8 @@ export function renderSetupScreen(container, onGameStart) {
       });
     }
 
-    // Second argument is the game OPTIONS bag, not a board — unchecked means the
-    // rewards stay exactly where the board prints them, which is the default.
+    // Second argument is the game OPTIONS bag, not a board — the toggle is on by
+    // default; unchecking leaves rewards exactly where the board prints them.
     onGameStart(playerConfigs, {
       randomiseWaterRewards: !!randomiseWaterToggle?.checked,
     });
