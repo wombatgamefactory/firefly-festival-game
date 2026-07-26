@@ -12,6 +12,8 @@
  *   node tests/smoke.mjs --seed=random    # non-deterministic
  *   node tests/smoke.mjs --players=3 --turns=800 --verbose
  *   node tests/smoke.mjs --skip=completePublicGoal   # longer game, more board play
+ *   node tests/smoke.mjs --randomise-water           # shuffled water rewards
+ *   node tests/smoke.mjs --randomise-water --water-seed=3   # ...on its own rng
  *
  * Exit code 0 = all end-of-run assertions passed. Non-zero = something to fix.
  */
@@ -93,6 +95,7 @@ const {
   completePrivateGoal,
   takeCrowGoal,
   spendLuckyFish,
+  autoPlaceOwedRecruits,
 } = engine;
 
 const { CROW, LUCKY_FISH_COSTS } = ruleConstants;
@@ -241,6 +244,14 @@ function perform(gs, action, playerId) {
       default:
         throw new Error(`Harness does not handle action type "${type}"`);
     }
+
+    // R7/R12 — a recruit is owed as a turnState flag for a human to place, and
+    // endTurn() wipes whatever is still outstanding. This harness stands in for
+    // autoPlayGame(), so it resolves them the same way the bots do; without it
+    // every worker earned from a `W` tile, the Crow or a medium island's pagoda
+    // reward is silently forfeited and the game plays shorter than a real one.
+    autoPlaceOwedRecruits(gs);
+
     record(type, null);
     return true;
   } catch (err) {
@@ -265,9 +276,27 @@ console.log('='.repeat(78));
 console.log(`seed=${SEED_ARG}  players=${PLAYER_COUNT}  turn cap=${MAX_TURNS}  actions/turn cap=${MAX_ACTIONS_PER_TURN}`);
 console.log('');
 
+// Setup option, off by default exactly as on the setup screen. The shuffle runs
+// on Math.random, which is already seeded above, so a randomised run is just as
+// reproducible as a printed-layout one.
+const RANDOMISE_WATER = Boolean(args['randomise-water']);
+
+// --water-seed=N isolates the variable. Drawing the shuffle from Math.random
+// consumes draws from the shared stream, so a randomised run deals different
+// island tiles and different bot picks than the printed run it is compared
+// against -- two variables at once, and "randomising causes X" cannot be told
+// apart from "this deal causes X". With --water-seed the shuffle draws from its
+// own generator, leaving the main stream untouched, so a randomised run and a
+// printed run at the same --seed differ ONLY in which reward sits on which cell.
+const WATER_SEED = args['water-seed'] !== undefined ? Number(args['water-seed']) : null;
+const waterRng = WATER_SEED !== null ? mulberry32(WATER_SEED) : undefined;
+
 let gs;
 try {
-  gs = createGame(playerConfigs);
+  gs = createGame(playerConfigs, null, {
+    randomiseWaterRewards: RANDOMISE_WATER,
+    rng: waterRng,
+  });
 } catch (err) {
   console.error('createGame() threw — the game cannot be set up.\n');
   console.error(err && err.stack ? err.stack : err);
@@ -275,6 +304,7 @@ try {
 }
 
 console.log(`Board: ${gs.board.name} (${gs.board.islands.length} islands, ${gs.board.connections.length} connections, ${gs.sorinSupply} sorin)`);
+console.log(`Water rewards: ${RANDOMISE_WATER ? 'RANDOMISED' : 'printed layout'}`);
 console.log('');
 
 let turnsPlayed = 0;

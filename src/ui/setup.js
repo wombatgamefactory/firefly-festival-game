@@ -50,6 +50,17 @@ export function renderSetupScreen(container, onGameStart) {
 
           <div id="playerSetup" class="ff-setup__section"></div>
 
+          <div class="ff-setup__section">
+            <label class="ff-setup__switch" for="randomiseWaterRewards">
+              <input type="checkbox" id="randomiseWaterRewards" class="ff-setup__switch-input" />
+              <span class="ff-setup__switch-track" aria-hidden="true"><span class="ff-setup__switch-thumb"></span></span>
+              <span class="ff-setup__switch-text">
+                <strong>Randomise water rewards</strong>
+                <small>Same rewards, same spots &mdash; shuffled between them.</small>
+              </span>
+            </label>
+          </div>
+
           <div class="ff-setup__actions">
             <button id="startButton" class="ff-setup__button">Start Game</button>
             <p class="ff-setup__hint">Set every player to a bot to watch a demo game.</p>
@@ -119,6 +130,7 @@ export function renderSetupScreen(container, onGameStart) {
   const playerCountSelect = container.querySelector('#playerCount');
   const playerSetup = container.querySelector('#playerSetup');
   const startButton = container.querySelector('#startButton');
+  const randomiseWaterToggle = container.querySelector('#randomiseWaterRewards');
 
   function getSelectedColors() {
     const selected = {};
@@ -260,6 +272,10 @@ export function renderSetupScreen(container, onGameStart) {
       });
     }
 
-    onGameStart(playerConfigs);
+    // Second argument is the game OPTIONS bag, not a board — unchecked means the
+    // rewards stay exactly where the board prints them, which is the default.
+    onGameStart(playerConfigs, {
+      randomiseWaterRewards: !!randomiseWaterToggle?.checked,
+    });
   });
 }

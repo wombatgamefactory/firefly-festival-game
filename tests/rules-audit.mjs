@@ -79,6 +79,7 @@ const {
   calculateFinalScores,
   getValidActions,
   getBridgeLanes,
+  autoPlaceOwedRecruits,
 } = engine;
 const { MAIN_ACTIONS } = rules;
 const { ISLAND_TILES } = boards;
@@ -748,51 +749,110 @@ check('R7a', 'a water-reward worker is offered the two islands the new bridge co
   );
 });
 
-// Dean, 26 July 2026: "when you get 2 extra workers as an island reward, they go
-// onto the island - even if there is technically no more room." The over-cap
-// island is then a legal, persistent state — nothing evicts the surplus.
-check('R8b', 'a medium pagoda reward overfills its own island, ignoring the worker cap', () => {
+// R12 (Dean, 26 July 2026) REPLACES the over-cap ruling the old R8b check locked
+// in. The 2 workers from a medium island's pagoda reward go ONTO THAT ISLAND
+// while it has room under its worker cap (all players counted); whatever does not
+// fit is owed to a START island, the player choosing per worker. The island may
+// never end up above its cap.
+//
+// Driven at all three room levels, because the arithmetic is the whole rule.
+check('R12', 'a pagoda recruit reward fills its own island to the cap and owes the rest to a start island', () => {
+  // room, workers already there (P0/P1), expected: seated here / owed
+  const CASES = [
+    { label: 'room for both', workers: { 0: 1, 1: 1 }, seated: 2, owed: 0 },
+    { label: 'room for one',  workers: { 0: 2, 1: 1 }, seated: 1, owed: 1 },
+    { label: 'room for none', workers: { 0: 2, 1: 2 }, seated: 0, owed: 2 },
+  ];
+
+  for (const c of CASES) {
+    const gs = newGame(2);
+    clearWorkers(gs);
+    const islandId = gs.board.islands.find(i => !i.isStarter).id;
+
+    // SMALL, so the cap is 4 and each case above lands on a different branch.
+    gs.islands[islandId].tile = {
+      isStarter: false, size: 'small', vp: 1, image: 'island_small_1.png',
+      reward: { type: 'recruit', amount: 2 },
+    };
+    setWorkers(gs, islandId, c.workers);
+    beginTurn(gs, 0);
+
+    const mineBefore = gs.islands[islandId].workers[0] || 0;
+    const totalBefore = Object.values(gs.islands[islandId].workers).reduce((a, b) => a + (b || 0), 0);
+    const supplyBefore = gs.players[0].workersInPersonalSupply;
+
+    buildPagoda(gs, islandId);
+
+    const landed = (gs.islands[islandId].workers[0] || 0) - mineBefore;
+    const total = Object.values(gs.islands[islandId].workers).reduce((a, b) => a + (b || 0), 0);
+
+    assert.strictEqual(landed, c.seated,
+      `${c.label}: ${landed} workers landed on ${islandId} (cap 4, ${totalBefore} already there), expected ${c.seated}`);
+    assert.ok(total <= 4,
+      `${c.label}: ${islandId} ended on ${total} workers, over its cap of 4 — no reward may exceed a cap`);
+    assert.strictEqual(supplyBefore - gs.players[0].workersInPersonalSupply, c.seated,
+      `${c.label}: the seated workers did not come out of the personal supply`);
+    assert.strictEqual(gs.turnState.pendingStartIslandRecruit, c.owed,
+      `${c.label}: owed ${gs.turnState.pendingStartIslandRecruit} start-island workers, expected ${c.owed}`);
+    assert.strictEqual(gs.turnState.pendingBridgeRecruit, null,
+      `${c.label}: a pagoda reward must never become a bridge-island recruit`);
+  }
+});
+
+// The overflow, resolved by the engine's headless placer — what the bots use.
+check('R12b', 'autoPlaceOwedRecruits() puts the overflow on a start island, not past a cap', () => {
   const gs = newGame(2);
   clearWorkers(gs);
   const islandId = gs.board.islands.find(i => !i.isStarter).id;
-
-  // A SMALL island (cap 4) already holding 3 workers. +2 must take it to 5.
   gs.islands[islandId].tile = {
     isStarter: false, size: 'small', vp: 1, image: 'island_small_1.png',
     reward: { type: 'recruit', amount: 2 },
   };
-  setWorkers(gs, islandId, { 0: 2, 1: 1 });
+  setWorkers(gs, islandId, { 0: 2, 1: 2 });    // full: cap 4, so both overflow
   beginTurn(gs, 0);
 
-  buildPagoda(gs, islandId); // must not throw on account of the cap
+  const supplyBefore = gs.players[0].workersInPersonalSupply;
+  buildPagoda(gs, islandId);
 
-  const total = Object.values(gs.islands[islandId].workers).reduce((a, b) => a + (b || 0), 0);
+  const placedOn = autoPlaceOwedRecruits(gs);
+
+  assert.strictEqual(placedOn.length, 2, `placed ${placedOn.length} workers, expected 2`);
+  for (const id of placedOn) {
+    assert.ok(gs.islands[id].isStarter, `worker was placed on ${id}, which is not a start island`);
+  }
+  assert.strictEqual(gs.players[0].workersInPersonalSupply, supplyBefore - 2,
+    'the placed workers did not come out of the personal supply');
+  assert.strictEqual(gs.turnState.pendingStartIslandRecruit, 0,
+    'the owed-recruit flag survived placement, so the workers could be placed twice');
   assert.strictEqual(
-    gs.islands[islandId].workers[0], 4,
-    `P0 should hold 4 workers on ${islandId} (2 already there + the 2 from the reward)`
+    Object.values(gs.islands[islandId].workers).reduce((a, b) => a + (b || 0), 0), 4,
+    `${islandId} was pushed past its cap of 4 by the placer`
   );
+});
+
+// The cap counts EVERY player's workers, so an opponent crowding the island is
+// what pushes your own reward off it. Split case, deliberately: 1 seated, 1 owed.
+check('R12c', 'opponents\' workers count towards the room a recruit reward has', () => {
+  const gs = newGame(2);
+  clearWorkers(gs);
+  const islandId = gs.board.islands.find(i => !i.isStarter).id;
+  gs.islands[islandId].tile = {
+    isStarter: false, size: 'medium', vp: 3, image: 'island_medium_1.png',
+    reward: { type: 'recruit', amount: 2 },
+  };
+  // Medium, cap 5: P0 has the 1 worker it needs to build, P1 has 3. Room for 1.
+  setWorkers(gs, islandId, { 0: 1, 1: 3 });
+  beginTurn(gs, 0);
+
+  buildPagoda(gs, islandId);
+
+  assert.strictEqual(gs.islands[islandId].workers[0], 2,
+    `P0 should hold 2 workers on ${islandId} — 1 already there plus the single one that fits`);
+  assert.strictEqual(gs.turnState.pendingStartIslandRecruit, 1,
+    'the worker that did not fit was not owed to a start island');
   assert.strictEqual(
-    total, 5,
-    `${islandId} is a Small island with a cap of 4 and should now be OVER it at 5 workers, not ${total}`
-  );
-
-  // The surplus persists — ending the turn must not evict anyone.
-  endTurn(gs);
-  const afterTurn = Object.values(gs.islands[islandId].workers).reduce((a, b) => a + (b || 0), 0);
-  assert.strictEqual(afterTurn, 5, `ending the turn evicted workers down to ${afterTurn}; the over-cap state must persist`);
-
-  // But an over-full island still cannot be MOVED onto — the cap governs
-  // movement, which is the only thing §5.3's end-of-turn wording covers.
-  const neighbour = gs.board.connections.find(c => c.from === islandId || c.to === islandId);
-  assert.ok(neighbour, 'harness bug: the test island has no connections');
-  const other = neighbour.from === islandId ? neighbour.to : neighbour.from;
-  gs.bridges.push({ id: 'r8b-bridge', connectionId: neighbour.id, ownerId: 1, cells: [] });
-  gs.islands[other].workers[1] = (gs.islands[other].workers[1] || 0) + 1;
-  beginTurn(gs, 1);
-  assert.throws(
-    () => move3(gs, [{ path: [other, islandId] }]),
-    /full|cap/i,
-    `a worker was allowed to move ONTO ${islandId} while it is over its cap`
+    Object.values(gs.islands[islandId].workers).reduce((a, b) => a + (b || 0), 0), 5,
+    `${islandId} should be exactly at its cap of 5`
   );
 });
 
@@ -938,18 +998,22 @@ check('R8', 'each island tile pays the pagoda reward printed on its art', () => 
         assert.strictEqual(landedOnIsland, 0, `${tile.image}: also put ${landedOnIsland} workers on the island`);
         assert.strictEqual(gainedGoals, 0, `${tile.image}: also drew ${gainedGoals} private goals`);
       } else if (expected.type === 'recruit') {
-        // Dean, 26 July 2026: these workers go straight ONTO the island you just
-        // built on — not to a start island, and not via a pending prompt. They
-        // are drawn from the personal supply.
+        // R12 (Dean, 26 July 2026): the workers go onto THIS island while it has
+        // room under its cap. The island here holds a single worker and is medium
+        // (cap 5), so both fit and nothing is owed. The room-limited cases are
+        // R12/R12c below.
         assert.strictEqual(
           landedOnIsland, expected.amount,
-          `${tile.image}: put ${landedOnIsland} workers on the island, expected ${expected.amount}`
+          `${tile.image}: put ${landedOnIsland} workers on the island, expected ${expected.amount} — it has room for both`
         );
         assert.strictEqual(
           supplyBefore - player.workersInPersonalSupply, expected.amount,
           `${tile.image}: the workers did not come out of the personal supply`
         );
-        assert.strictEqual(gainedRecruits, 0, `${tile.image}: must not also owe a pending recruit — the destination is fixed`);
+        assert.strictEqual(
+          gainedRecruits, 0,
+          `${tile.image}: also owed ${gainedRecruits} start-island workers, but the island had room for every one`
+        );
         assert.strictEqual(gainedCoins, 0, `${tile.image}: also paid ${gainedCoins} coins`);
       } else if (expected.type === 'privateGoal') {
         assert.strictEqual(gainedGoals, 1, `${tile.image}: drew ${gainedGoals} private goals, expected 1`);
@@ -1003,8 +1067,9 @@ check('B1/R9', 'a festival below the tile\'s minimum pagoda height (1/3/5) is re
 });
 
 // ===========================================================================
-// B2 — the number of distinct bridges touching the island must be >= the
-// pagoda's height. Count bridges, not segments; all owners count.
+// B2 — the number of bridges touching the island must be >= the pagoda's
+// height. Count bridge pieces, not segments and not neighbours; all owners
+// count. See B2c/B2d below for the two edges.
 // ===========================================================================
 
 check('B2', 'a festival with fewer bridges than the pagoda is tall is rejected', () => {
@@ -1039,49 +1104,70 @@ check('B2', 'a festival with fewer bridges than the pagoda is tall is rejected',
 });
 
 // ===========================================================================
-// B2c — Dean, 25 July 2026: B2 counts DISTINCT CONNECTIONS, regardless of how
-// long the bridges are or how many share a pair. B10 lets three bridges stack on
-// one island pair; that is one connection for B2, not three, so it cannot
-// legalise a taller pagoda. The island has to be reachable from several
-// directions, not merely be next to a lot of bridge tokens.
+// B2c — Dean, 26 July 2026: B2 counts UNIQUE BRIDGE PIECES, and *"the length of
+// these bridges is not relevant"*. B10 lets three bridges stack on one island
+// pair; that is three bridges for B2, not one, so doubling up a crossing is a
+// legitimate way to legalise a taller pagoda. It is a count of what touches the
+// island, not of how many directions it can be reached from.
+//
+// This reverses the 25 July reading, which counted distinct neighbouring
+// islands. Dean's bug report of 26 July (Daiko: 5 floors, 5 bridges, only 3
+// neighbours) is the case that settled it.
 // ===========================================================================
 
-check('B2c', 'three bridges stacked on ONE connection count once for B2', () => {
+check('B2c', 'three bridges stacked on ONE connection count as three for B2', () => {
   const { gs, islandId } = gameWithHub(3);
   clearWorkers(gs);
   setTile(gs, islandId, { size: 'small', vp: 2 });   // min height 1, so B1 is satisfied
   setWorkers(gs, islandId, { 0: 1 });
   setFloors(gs, islandId, 0, 3);
 
-  // Three bridge PIECES, but all on the same island pair — one connection.
+  // Three bridge PIECES, all on the same island pair — one neighbour, and one
+  // of them long enough to prove cells are not what is being counted.
   const conns = connectionsTouching(gs, islandId);
-  addBridge(gs, conns[0].id, 0);
+  addBridge(gs, conns[0].id, 0, ['w1', 'w2', 'w3', 'w4']);
   addBridge(gs, conns[0].id, 0);
   addBridge(gs, conns[0].id, 0);
   beginTurn(gs, 0);
 
+  // getValidActions() must agree — it is what the bot and the UI read.
+  assert.ok(
+    getValidActions(gs, 0).some(a => a.type === 'festival' && a.islandId === islandId),
+    'getValidActions() withheld a festival the engine accepts on B2 grounds'
+  );
+
+  expectOk(
+    () => holdFestival(gs, islandId),
+    '3-floor pagoda served by 3 bridges all on the same connection'
+  );
+});
+
+// ===========================================================================
+// B2d — the counterpart: one bridge is one bridge however long it is, so a
+// single 4-cell crossing does NOT satisfy a 3-floor pagoda.
+// ===========================================================================
+
+check('B2d', 'a long bridge still counts once for B2', () => {
+  const { gs, islandId } = gameWithHub(3);
+  clearWorkers(gs);
+  setTile(gs, islandId, { size: 'small', vp: 2 });
+  setWorkers(gs, islandId, { 0: 1 });
+  setFloors(gs, islandId, 0, 3);
+
+  const conns = connectionsTouching(gs, islandId);
+  addBridge(gs, conns[0].id, 0, ['w1', 'w2', 'w3', 'w4']);   // 4 cells, 1 bridge
+  beginTurn(gs, 0);
+
   expectThrow(
     () => holdFestival(gs, islandId),
-    '3-floor pagoda served by 3 bridges all on the same connection',
-    /bridge|island|connect|neighbour/i
+    '3-floor pagoda served by one 4-cell bridge',
+    /bridge/i
   );
   assert.strictEqual(
     gs.islands[islandId].pagoda.sorinCapped,
     false,
     'the rejected festival still sealed the island'
   );
-
-  // getValidActions() must agree — it is what the bot and the UI read.
-  assert.ok(
-    !getValidActions(gs, 0).some(a => a.type === 'festival' && a.islandId === islandId),
-    'getValidActions() offered a festival the engine refuses on the same B2 grounds'
-  );
-
-  // Spread to three DIFFERENT neighbours and the same pagoda is legal.
-  addBridge(gs, conns[1].id, 0);
-  addBridge(gs, conns[2].id, 0);
-  beginTurn(gs, 0);
-  expectOk(() => holdFestival(gs, islandId), '3-floor pagoda bridged to 3 different neighbours');
 });
 
 // ===========================================================================
@@ -1089,9 +1175,9 @@ check('B2c', 'three bridges stacked on ONE connection count once for B2', () => 
 // island, "rather than the length of the bridges". So a 4-cell bridge counts
 // once, not four times.
 //
-// Note this is deliberately NOT the same counting rule as B2 above: B2 asks how
-// many different neighbours an island is bridged to, Hubs asks how many bridges
-// the player has built there. They can and do disagree on a doubled-up pair.
+// Since the 26 July B2 ruling this is the SAME counting rule as B2 above —
+// bridges, not cells, not neighbours — differing only in whose bridges are
+// counted: B2 takes every owner's, Hubs only the player's own.
 // ===========================================================================
 
 check('HUBS', 'the Hubs goal counts bridges, not the cells they span', () => {
@@ -1123,11 +1209,10 @@ check('HUBS', 'the Hubs goal counts bridges, not the cells they span', () => {
     "an opponent's bridge counted towards this player's Hubs goal"
   );
 
-  // NOT RULED ON (flagged to Dean, 25 July 2026): two bridges of ours STACKED on
-  // one connection. This asserts CURRENT behaviour — they count as 2, the
-  // literal reading of "number of bridges". If Dean rules Hubs the B2 way
-  // (distinct neighbours), this is the assertion to flip, and
-  // bridgesFromIsland() in goal-conditions.js is the one line to change.
+  // Two bridges of ours STACKED on one connection count as 2 — the literal
+  // reading of "number of bridges", and since the 26 July B2 ruling it is also
+  // consistent with the festival requirement, which counts stacked bridges
+  // separately too. Nothing in the game counts distinct neighbours.
   const gs3 = gameWithHub(3);
   const conns3 = connectionsTouching(gs3.gs, gs3.islandId);
   addBridge(gs3.gs, conns3[0].id, 0, ['w1']);
@@ -1208,6 +1293,43 @@ check('B5', 'the Sorin supply is 6/8/10/12/15 for 2/3/4/5/6 players', () => {
     if (gs.sorinSupply !== want) wrong.push(`${count}p: ${gs.sorinSupply} (want ${want})`);
   }
   assert.strictEqual(wrong.length, 0, `wrong Sorin supply — ${wrong.join(', ')}`);
+});
+
+// ===========================================================================
+// SETUP — a player owns 12 workers: 4 on the board (2 per starter island) and 8
+// left in the personal supply. Bug found 26 July 2026: createGame() subtracted
+// the 4 starting workers from `workersInSupply`, which ALREADY excludes them, so
+// everybody began on 4 in supply instead of 8 and ran dry after two recruits.
+// ===========================================================================
+
+check('SETUP', 'each player starts with 4 workers on the board and 8 in the personal supply', () => {
+  const { workerOnBoard, workersInSupply } = rules.STARTING_RESOURCES;
+  assert.strictEqual(
+    workerOnBoard + workersInSupply, 12,
+    `STARTING_RESOURCES splits ${workerOnBoard} + ${workersInSupply} workers, which is not the 12 a player owns`
+  );
+
+  for (const playerCount of [2, 4, 6]) {
+    const gs = newGame(playerCount);
+    const starters = gs.board.islands.filter(i => gs.islands[i.id].isStarter);
+    assert.strictEqual(starters.length, 2, `board ${gs.board.name} has ${starters.length} starter islands, expected 2`);
+
+    for (const player of gs.players) {
+      const onBoard = Object.values(gs.islands)
+        .reduce((sum, island) => sum + (island.workers[player.id] || 0), 0);
+
+      assert.strictEqual(onBoard, workerOnBoard,
+        `${playerCount}p: ${player.name} starts with ${onBoard} workers on the board, expected ${workerOnBoard}`);
+      for (const starter of starters) {
+        assert.strictEqual(gs.islands[starter.id].workers[player.id], 2,
+          `${playerCount}p: ${player.name} has ${gs.islands[starter.id].workers[player.id]} workers on ${starter.id}, expected 2`);
+      }
+      assert.strictEqual(player.workersInPersonalSupply, workersInSupply,
+        `${playerCount}p: ${player.name} starts with ${player.workersInPersonalSupply} workers in supply, expected ${workersInSupply}`);
+      assert.strictEqual(onBoard + player.workersInPersonalSupply, 12,
+        `${playerCount}p: ${player.name} owns ${onBoard + player.workersInPersonalSupply} workers in total, expected 12`);
+    }
+  }
 });
 
 // ===========================================================================
@@ -1434,6 +1556,89 @@ check('B10b', 'getValidActions() keeps offering a connection until it holds 3 br
   assert.ok(offered(), `${conn.id} has 2 bridges and 1 free lane but a 3rd bridge is not offered`);
   buildOnAFreshTurn();
   assert.ok(!offered(), `${conn.id} already carries 3 bridges but a 4th is still being offered`);
+});
+
+// ---------------------------------------------------------------------------
+// W1-W3 — the "randomise water rewards" setup option (26 July 2026).
+//
+// The option must be a PERMUTATION over fixed cells: same cells, same mix of
+// rewards, only the pairing changes. It must also leave the printed board
+// alone, since BOARD_12/BOARD_18 are module constants shared by every game.
+// ---------------------------------------------------------------------------
+
+/** Sorted "type@count" summary of a bonus list — order-independent. */
+function rewardMix(bonuses) {
+  const counts = {};
+  for (const b of bonuses) counts[b.type] = (counts[b.type] || 0) + 1;
+  return Object.entries(counts).sort().map(([t, n]) => `${t}@${n}`).join(' ');
+}
+
+const cellKeys = bonuses => bonuses.map(b => `${b.x},${b.y}`).sort().join(' ');
+
+function newGameWithOptions(playerCount, options) {
+  const configs = Array.from({ length: playerCount }, (_, i) => ({
+    isHuman: false,
+    name: `P${i}`,
+    aiDifficulty: 'easy',
+  }));
+  return createGame(configs, null, options);
+}
+
+check('W1', 'randomised water rewards keep the same cells and the same reward mix', () => {
+  // Both boards: 2 players is the 12-island map, 4 the 18-island one.
+  for (const [playerCount, printed] of [[2, boards.BOARD_12], [4, boards.BOARD_18]]) {
+    const gs = newGameWithOptions(playerCount, { randomiseWaterRewards: true });
+    const live = gs.board.waterBonuses;
+
+    assert.strictEqual(
+      live.length, printed.waterBonuses.length,
+      `${printed.name}: randomising changed the number of water rewards`
+    );
+    assert.strictEqual(
+      cellKeys(live), cellKeys(printed.waterBonuses),
+      `${printed.name}: randomising moved a reward to a cell the printed board does not use`
+    );
+    assert.strictEqual(
+      rewardMix(live), rewardMix(printed.waterBonuses),
+      `${printed.name}: randomising changed the MIX of rewards, not just their placement`
+    );
+
+    // The payload must stay internally consistent — a '$2' that lost its
+    // amount, or a 'W' that gained one, means the shuffle split a reward up.
+    for (const b of live) {
+      const source = printed.waterBonuses.find(p => p.type === b.type);
+      assert.strictEqual(b.reward, source.reward, `${b.type} carries the wrong reward kind after shuffling`);
+      assert.strictEqual(b.amount, source.amount, `${b.type} carries the wrong amount after shuffling`);
+      assert.ok(!('amount' in b) || b.amount !== undefined, `${b.type} gained an undefined amount key`);
+    }
+  }
+});
+
+check('W2', 'randomising never mutates the printed board constants', () => {
+  const before12 = JSON.stringify(boards.BOARD_12.waterBonuses);
+  const before18 = JSON.stringify(boards.BOARD_18.waterBonuses);
+
+  for (let i = 0; i < 5; i++) {
+    newGameWithOptions(2, { randomiseWaterRewards: true });
+    newGameWithOptions(4, { randomiseWaterRewards: true });
+  }
+
+  assert.strictEqual(JSON.stringify(boards.BOARD_12.waterBonuses), before12,
+    'BOARD_12.waterBonuses was mutated in place — the next game would inherit the shuffle');
+  assert.strictEqual(JSON.stringify(boards.BOARD_18.waterBonuses), before18,
+    'BOARD_18.waterBonuses was mutated in place — the next game would inherit the shuffle');
+});
+
+check('W3', 'with the option off the rewards sit exactly where the board prints them', () => {
+  // Off and absent must both mean "printed layout" — the option defaults off.
+  for (const options of [undefined, {}, { randomiseWaterRewards: false }]) {
+    const gs = options === undefined ? newGame(4) : newGameWithOptions(4, options);
+    assert.strictEqual(
+      JSON.stringify(gs.board.waterBonuses),
+      JSON.stringify(boards.BOARD_18.waterBonuses),
+      `options=${JSON.stringify(options)} changed the water rewards; only an explicit opt-in may`
+    );
+  }
 });
 
 // ---------------------------------------------------------------------------

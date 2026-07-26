@@ -486,6 +486,62 @@ select:focus {
   border: 2px dashed rgba(226, 114, 91, 0.55) !important;
 }
 
+/* ---------------------------------------------------------------------------
+   Festival-ready islands
+   ---------------------------------------------------------------------------
+   An island where somebody — anybody — could call a festival right now. It is
+   the one thing on the map worth spotting from across the table, but it is a
+   STATE, not a prompt: it may be an opponent's festival, and it may not be
+   callable this turn. So it breathes slowly in lantern gold rather than
+   flashing, and it never draws a ring.
+
+   The halo lives on a pseudo-element for a reason. The action modes paint their
+   own selection rings onto the overlay's own `box-shadow` and `animation`, and
+   an island that is both festival-ready and a legal target has to wear both at
+   once — sharing either property would mean one silently erasing the other.
+
+   Gold is deliberate: the lime/mint/red of the action modes all mean "act on
+   this now", and the festival glow must not be mistaken for one of them.
+   --------------------------------------------------------------------------- */
+.ff-island-overlay--festival-ready::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  animation: ff-festival-glow 2.6s ease-in-out infinite;
+}
+
+/* Three layers, because the board underneath is bright cyan water and a single
+   soft shadow simply dissolved into it: a tight bright lip that keeps the
+   island's edge legible, a mid bloom, and a wide warm haze that carries across
+   the table. Even the trough of the pulse has to read as lit. */
+@keyframes ff-festival-glow {
+  0%, 100% {
+    box-shadow:
+      0 0 0 3px rgba(255, 231, 150, 0.55),
+      0 0 18px 6px rgba(255, 196, 74, 0.65),
+      0 0 44px 18px rgba(255, 166, 32, 0.34);
+  }
+  50% {
+    box-shadow:
+      0 0 0 5px rgba(255, 243, 196, 0.9),
+      0 0 32px 12px rgba(255, 222, 130, 0.95),
+      0 0 72px 30px rgba(255, 176, 40, 0.55);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Held near the bright end — the island still has to stand out. */
+  .ff-island-overlay--festival-ready::before {
+    animation: none;
+    box-shadow:
+      0 0 0 4px rgba(255, 237, 172, 0.75),
+      0 0 26px 9px rgba(255, 210, 105, 0.82),
+      0 0 58px 24px rgba(255, 172, 36, 0.45);
+  }
+}
+
 .ff-island-overlay--illegal:hover {
   background: rgba(140, 30, 30, 0.3) !important;
   border-color: #e2725b !important;
@@ -1768,6 +1824,89 @@ select:focus {
   cursor: not-allowed;
 }
 
+/* Setup variant switch (currently just the water rewards). Built on a real
+   checkbox so it is keyboard- and screen-reader-native; the input is hidden
+   visually but NOT with display:none, which would drop it out of the tab
+   order and off the accessibility tree entirely. */
+.ff-setup__switch {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-md);
+  background: rgba(33, 29, 22, 0.75);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--spacing-md);
+  cursor: pointer;
+  transition: border-color 0.2s ease;
+}
+
+.ff-setup__switch:hover { border-color: var(--copper); }
+
+.ff-setup__switch-input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.ff-setup__switch-track {
+  position: relative;
+  flex: none;
+  width: 46px;
+  height: 26px;
+  border-radius: 13px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid var(--border);
+  transition: background 0.2s ease, border-color 0.2s ease;
+}
+
+.ff-setup__switch-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  transition: transform 0.2s ease, background 0.2s ease;
+}
+
+.ff-setup__switch-input:checked + .ff-setup__switch-track {
+  background: rgba(196, 114, 58, 0.45);
+  border-color: var(--copper);
+}
+
+.ff-setup__switch-input:checked + .ff-setup__switch-track .ff-setup__switch-thumb {
+  transform: translateX(20px);
+  background: var(--copper);
+}
+
+/* The label wraps the input, so focus has to be drawn on the track instead. */
+.ff-setup__switch-input:focus-visible + .ff-setup__switch-track {
+  outline: 2px solid var(--copper);
+  outline-offset: 2px;
+}
+
+.ff-setup__switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ff-setup__switch-text strong {
+  font-family: 'Oswald', sans-serif;
+  font-weight: 500;
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text);
+}
+
+.ff-setup__switch-text small {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
 .ff-setup__actions {
   display: flex;
   flex-direction: column;
@@ -2172,12 +2311,22 @@ select:focus {
   cursor: pointer;
 }
 
-.ff-undo-button:hover {
+.ff-undo-button:hover:not(:disabled):not(.disabled) {
   background: var(--bg-light);
   border-color: var(--silver);
   color: var(--cream);
   transform: none;
   box-shadow: none;
+}
+
+/* Nothing left to take back this turn — End Turn is the commit point. */
+.ff-undo-button:disabled,
+.ff-undo-button.disabled {
+  background: var(--bg-light);
+  border-color: var(--border);
+  color: var(--text-muted);
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 /* ---------------------------------------------------------------------------
@@ -2607,6 +2756,30 @@ select:focus {
   border-radius: var(--radius-sm);
   box-shadow: 0 0 14px rgba(212, 255, 46, 0.35);
   animation: ff-prompt-pulse 1.5s ease-in-out infinite;
+}
+
+/* The way out of a half-made action. It sits inside the prompt because that is
+   where the player is already looking, and it is the only control there. */
+.ff-action-mode-cancel {
+  display: block;
+  margin-top: var(--spacing-sm);
+  margin-left: auto;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.72rem;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 2px var(--spacing-md);
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--select-lime);
+  border-radius: var(--radius-md);
+  color: #f7ffe0;
+  cursor: pointer;
+}
+
+.ff-action-mode-cancel:hover {
+  background: var(--select-lime);
+  color: var(--bg-dark, #10130c);
 }
 
 @keyframes ff-prompt-pulse {
@@ -3242,7 +3415,14 @@ svg.ff-board {
     drop-shadow(0 2px 3px rgba(0, 0, 0, 0.7));
 }
 
+/* The Sōrin cap. `position: relative` + z-index is not decoration: the tower's
+   ::before shade pool is a positioned element, so anything static inside the
+   tower paints UNDERNEATH it. The star and the floor count both need to be
+   lifted clear of their own glow. Above the floors too, since the Sōrin caps
+   the tower and should read as sitting on top of the topmost roof. */
 .ff-island-sorin {
+  position: relative;
+  z-index: 20;
   color: var(--gold);
   line-height: 0.8;
   text-shadow: 0 0 4px rgba(0, 0, 0, 0.9);
@@ -3252,6 +3432,8 @@ svg.ff-board {
    festival minimum — height is only ONE of the four requirements in §5.4, so
    this says "tall enough", never "you may hold a festival". */
 .ff-island-height {
+  position: relative;
+  z-index: 20;   /* clear of the tower's own ::before shade pool — see .ff-island-sorin */
   margin-top: 0.2em;
   min-width: 1.7em;
   text-align: center;
@@ -3555,4 +3737,673 @@ svg.ff-board {
   /* Main action over side action rather than beside it */
   .ff-action-column .ff-action-menu { flex-wrap: wrap; }
   .ff-action-column .ff-action-group { flex: 1 1 260px; }
+}
+
+/* ===== Bug reporter ===================================================== */
+/* ---------------------------------------------------------------------------
+   The launcher and its modal live on <body>, outside #app, because the game
+   rebuilds #app.innerHTML on every render. Everything here is prefixed
+   `ff-bug-` and is additive: no existing rule is touched.
+   --------------------------------------------------------------------------- */
+
+/* --- the floating launcher ---
+   Bottom-right, because that is the one corner the board and the action column
+   both leave alone. z-index 150 puts it over the board (which tops out in the
+   single digits) but under the game's own modals at 200/300 — a festival
+   breakdown must never have a bug button sitting on top of it. */
+.ff-bug-launch {
+  position: fixed;
+  right: max(var(--spacing-md), env(safe-area-inset-right));
+  bottom: max(var(--spacing-md), env(safe-area-inset-bottom));
+  z-index: 150;
+  display: flex;
+  align-items: center;
+  gap: 0.4em;
+  padding: 6px var(--spacing-md);
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  line-height: 1.4;
+  color: var(--text);
+  background: var(--bg-card);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  cursor: pointer;
+  /* Faded until wanted: it is a permanent fixture on a busy screen, so it
+     should read as furniture rather than as a call to action. */
+  opacity: 0.75;
+  transition: opacity 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.ff-bug-launch:hover,
+.ff-bug-launch:focus-visible {
+  opacity: 1;
+  color: var(--cream);
+  border-color: var(--copper);
+  box-shadow: var(--shadow-card-hover);
+}
+
+.ff-bug-launch:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.ff-bug-launch__glyph {
+  font-size: 1rem;
+  line-height: 1;
+}
+
+/* --- the modal --- */
+.ff-bug-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 900;   /* above the game's own modals: reportable from anywhere */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding:
+    max(var(--spacing-lg), env(safe-area-inset-top))
+    max(var(--spacing-lg), env(safe-area-inset-right))
+    max(var(--spacing-lg), env(safe-area-inset-bottom))
+    max(var(--spacing-lg), env(safe-area-inset-left));
+  /* Barely a scrim. The map IS the evidence — you cannot describe which island
+     misbehaved through a 78% blackout — so this exists only to say "something
+     is in front", not to hide anything. It keeps its default pointer-events on
+     purpose: the board must stay unclickable while a report is open, or the
+     player can change the very position they are reporting on. */
+  background: rgba(6, 4, 2, 0.16);
+  animation: ff-modal-fade 0.15s ease-out;
+}
+
+/* `hidden` has to beat the display above, or the modal is never actually shut */
+.ff-bug-modal[hidden],
+.ff-bug-error[hidden],
+.ff-bug-status[hidden] {
+  display: none;
+}
+
+.ff-bug-card {
+  width: min(620px, 100%);
+  max-height: 88vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: var(--spacing-lg) var(--spacing-xl);
+  /* Fully opaque, always. The surround went see-through; the form did not —
+     the text you are typing has to stay crisp over a busy blue map. */
+  background: var(--bg-card);
+  border: 2px solid var(--copper);
+  border-radius: var(--radius-lg);
+  /* Heavier than before: with almost no dimming behind it, the drop shadow is
+     what lifts the dialog off the board. */
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(0, 0, 0, 0.5);
+}
+
+/* Once the dialog has a position of its own it comes out of the overlay's
+   centring flow and is pinned by the script, which also writes `width`, `left`,
+   `top` and — crucially — a `max-height` sized to the space left below it, so
+   the form's own buttons can never be dragged off the bottom of the screen. */
+.ff-bug-card--placed {
+  position: fixed;
+  margin: 0;
+}
+
+/* Nothing should lag behind the pointer mid-drag */
+.ff-bug-card--dragging {
+  transition: none !important;
+  will-change: transform;
+  user-select: none;
+}
+
+/* Clicking the see-through surround deliberately does nothing (it used to
+   dismiss, which quietly ate the form). This pulse is the acknowledgement.
+   It animates the border and shadow, never the transform — the transform is
+   the drag position and must not be clobbered. */
+.ff-bug-card--nudge {
+  animation: ff-bug-nudge 0.35s ease-out;
+}
+
+@keyframes ff-bug-nudge {
+  0%   { border-color: var(--copper); box-shadow: 0 18px 60px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(0, 0, 0, 0.5); }
+  40%  { border-color: var(--gold);   box-shadow: 0 18px 60px rgba(0, 0, 0, 0.72), 0 0 0 6px rgba(212, 168, 67, 0.28); }
+  100% { border-color: var(--copper); box-shadow: 0 18px 60px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(0, 0, 0, 0.5); }
+}
+
+.ff-bug-head {
+  padding-bottom: var(--spacing-sm);
+  margin-bottom: var(--spacing-md);
+  border-bottom: 1px solid var(--border);
+}
+
+/* --- the title bar is the drag handle --- */
+.ff-bug-head--draggable {
+  /* Sticky, and this is load-bearing rather than cosmetic. Drag the dialog
+     down far enough and its height is capped to the strip that is left; the
+     card then scrolls internally — and autofocusing the first field scrolls
+     the header, i.e. the handle, straight out of sight, leaving no way to drag
+     it back. Pinned to the top of the scrollport, the handle is always there. */
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  cursor: grab;
+  /* Without this a touch-drag scrolls the card instead of moving the window */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  /* Pull the grab target out to the card's own padding so the whole top strip
+     is draggable, not just the words */
+  margin: calc(var(--spacing-lg) * -1) calc(var(--spacing-xl) * -1) var(--spacing-md);
+  padding: var(--spacing-md) var(--spacing-xl) var(--spacing-sm);
+  border-radius: calc(var(--radius-lg) - 2px) calc(var(--radius-lg) - 2px) 0 0;
+  background: var(--bg-mid);
+}
+
+.ff-bug-head--draggable.is-grabbing {
+  cursor: grabbing;
+}
+
+.ff-bug-head__bar {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-sm);
+}
+
+.ff-bug-grip {
+  flex-shrink: 0;
+  font-size: 1.1rem;
+  line-height: 1;
+  letter-spacing: 0.1em;
+  color: var(--text-muted);
+}
+
+.ff-bug-head--draggable:hover .ff-bug-grip {
+  color: var(--gold);
+}
+
+/* Spoken, not seen — the drag hint for anyone who cannot see the grip */
+.ff-bug-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.ff-bug-title {
+  font-size: 1.3rem;
+  margin: 0 0 4px;
+  color: var(--copper-light);
+}
+
+.ff-bug-blurb {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+/* The "here is what we are recording" line. Deliberately quiet but boxed, so
+   the player can satisfy themselves it caught the right turn. */
+.ff-bug-summary {
+  margin: 0 0 var(--spacing-md);
+  padding: var(--spacing-sm) var(--spacing-md);
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  color: var(--silver);
+  background: var(--bg-mid);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent-board);
+  border-radius: var(--radius-sm);
+}
+
+/* --- form --- */
+.ff-bug-form {
+  display: flex;
+  flex-direction: column;
+}
+
+.ff-bug-field {
+  display: block;
+  margin-bottom: var(--spacing-md);
+}
+
+.ff-bug-label {
+  display: block;
+  margin-bottom: 4px;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.68rem;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.ff-bug-req {
+  color: var(--copper-light);
+}
+
+.ff-bug-input {
+  width: 100%;
+  padding: var(--spacing-sm) var(--spacing-md);
+  font-family: 'Crimson Pro', serif;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  color: var(--cream);
+  background: var(--bg-mid);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+}
+
+.ff-bug-input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.8;
+}
+
+.ff-bug-input:focus {
+  outline: none;
+  border-color: var(--gold);
+  box-shadow: 0 0 0 2px rgba(212, 168, 67, 0.25);
+}
+
+.ff-bug-textarea {
+  resize: vertical;
+  min-height: 4.5em;
+}
+
+.ff-bug-select {
+  /* Some engines fall back to the system font on select elements; be explicit */
+  font-family: 'Crimson Pro', serif;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+
+.ff-bug-checkline {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  margin-bottom: var(--spacing-md);
+  font-size: 0.85rem;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.ff-bug-check {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--copper);
+  cursor: pointer;
+}
+
+.ff-bug-error {
+  margin: 0 0 var(--spacing-sm);
+  font-size: 0.82rem;
+  color: var(--copper-light);
+}
+
+.ff-bug-status {
+  margin: var(--spacing-sm) 0 0;
+  font-size: 0.8rem;
+  color: var(--accent-side);
+}
+
+.ff-bug-note {
+  margin: 0 0 var(--spacing-md);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+/* The "are you sure" bar, shown only when Escape or Cancel would throw away
+   typing. Inline rather than a native confirm(): a blocking dialog on top of a
+   dialog is worse, and this one can be styled to look like it belongs. */
+.ff-bug-discard {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--spacing-sm);
+  margin-top: var(--spacing-md);
+  padding: var(--spacing-sm) var(--spacing-md);
+  background: var(--bg-mid);
+  border: 1px solid var(--copper);
+  border-radius: var(--radius-sm);
+}
+
+.ff-bug-discard__text {
+  flex: 1 1 200px;
+  font-size: 0.8rem;
+  color: var(--cream);
+}
+
+/* --- buttons --- */
+.ff-bug-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--spacing-sm);
+  margin-top: var(--spacing-md);
+}
+
+.ff-bug-actions--wrap {
+  flex-wrap: wrap;
+}
+
+.ff-bug-btn {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.78rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: var(--spacing-sm) var(--spacing-lg);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-light);
+  background: var(--bg-light);
+  color: var(--text);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.ff-bug-btn:hover,
+.ff-bug-btn:focus-visible {
+  color: var(--cream);
+  border-color: var(--copper);
+}
+
+.ff-bug-btn:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+
+.ff-bug-btn--primary {
+  background: var(--copper);
+  border-color: var(--copper);
+  color: #16130f;
+}
+
+.ff-bug-btn--primary:hover,
+.ff-bug-btn--primary:focus-visible {
+  background: var(--copper-light);
+  border-color: var(--copper-light);
+  color: #16130f;
+}
+
+.ff-bug-btn--ghost {
+  background: transparent;
+}
+
+.ff-bug-btn--danger {
+  color: var(--player-red);
+  border-color: rgba(192, 57, 43, 0.5);
+}
+
+.ff-bug-btn--danger:hover,
+.ff-bug-btn--danger:focus-visible {
+  color: var(--cream);
+  background: var(--player-red);
+  border-color: var(--player-red);
+}
+
+/* Armed = the second half of the two-click "Clear all" confirmation */
+.ff-bug-btn--armed {
+  background: var(--player-red);
+  border-color: var(--player-red);
+  color: var(--cream);
+}
+
+.ff-bug-btn--small {
+  padding: 4px var(--spacing-sm);
+  font-size: 0.66rem;
+  letter-spacing: 0.06em;
+}
+
+.ff-bug-foot {
+  margin-top: var(--spacing-md);
+  padding-top: var(--spacing-sm);
+  border-top: 1px solid var(--border);
+  text-align: right;
+}
+
+.ff-bug-link {
+  padding: 2px 4px;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  background: none;
+  border: none;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.ff-bug-link:hover,
+.ff-bug-link:focus-visible {
+  color: var(--gold);
+}
+
+/* --- confirmation facts --- */
+.ff-bug-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px var(--spacing-md);
+  margin: 0 0 var(--spacing-md);
+  font-size: 0.82rem;
+}
+
+.ff-bug-fact-term {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.66rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  align-self: center;
+}
+
+.ff-bug-fact-value {
+  margin: 0;
+  color: var(--cream);
+  /* Filenames and report IDs are long and unbreakable; let them wrap rather
+     than push the card sideways */
+  overflow-wrap: anywhere;
+}
+
+/* --- archive list --- */
+.ff-bug-empty {
+  margin: 0 0 var(--spacing-md);
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.ff-bug-list {
+  list-style: none;
+  margin: 0 0 var(--spacing-md);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+
+.ff-bug-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-sm) var(--spacing-md);
+  background: var(--bg-mid);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.ff-bug-row__main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ff-bug-row__title {
+  font-size: 0.88rem;
+  color: var(--cream);
+  overflow-wrap: anywhere;
+}
+
+.ff-bug-row__sub {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.62rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.ff-bug-row__actions {
+  display: flex;
+  gap: var(--spacing-xs);
+  flex-shrink: 0;
+}
+
+/* --- tablet portrait ---
+   The most recent layout work gave the map the screen on tablets; this modal
+   has to behave the same way, so it goes near-full-width and lets its own body
+   scroll rather than growing past the viewport. */
+@media (max-width: 900px) {
+  .ff-bug-card {
+    width: 100%;
+    max-height: 90vh;
+    padding: var(--spacing-md) var(--spacing-lg);
+  }
+
+  /* The handle's bleed has to follow the card's padding, or the grab strip
+     stops lining up with the top of the dialog */
+  .ff-bug-head--draggable {
+    margin: calc(var(--spacing-md) * -1) calc(var(--spacing-lg) * -1) var(--spacing-md);
+    padding: var(--spacing-md) var(--spacing-lg) var(--spacing-sm);
+  }
+
+  .ff-bug-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ff-bug-row__actions {
+    justify-content: flex-end;
+  }
+}
+
+/* --- phone strip ---
+   Below 700px the label would eat the corner the action row now occupies, so
+   the launcher shrinks to the beetle alone. */
+@media (max-width: 700px) {
+  .ff-bug-launch {
+    padding: 8px 10px;
+    border-radius: 50%;
+  }
+
+  .ff-bug-launch__label {
+    /* Not `visibility` — the label must stop taking space, but it stays in the
+       accessibility tree via the button's aria-label. */
+    display: none;
+  }
+
+  .ff-bug-launch__glyph {
+    font-size: 1.15rem;
+  }
+
+  .ff-bug-modal {
+    padding:
+      max(var(--spacing-sm), env(safe-area-inset-top))
+      max(var(--spacing-sm), env(safe-area-inset-right))
+      max(var(--spacing-sm), env(safe-area-inset-bottom))
+      max(var(--spacing-sm), env(safe-area-inset-left));
+  }
+
+  .ff-bug-actions {
+    flex-direction: column-reverse;
+  }
+
+  .ff-bug-actions .ff-bug-btn {
+    width: 100%;
+  }
+
+  .ff-bug-row__actions .ff-bug-btn {
+    width: auto;
+  }
+}
+
+/* Respect a reduced-motion preference: the fade is decoration, not signal */
+@media (prefers-reduced-motion: reduce) {
+  .ff-bug-modal { animation: none; }
+  .ff-bug-card--nudge { animation: none; }
+  .ff-bug-launch,
+  .ff-bug-btn { transition: none; }
+}
+
+/* ===== Bug reporter — "email us the file" callout ======================== */
+
+/* The report is only useful once it reaches us, and the browser can get it no
+   further than the player's Downloads folder. This block is the one part of the
+   confirmation screen that has to be read, so it is the one part that is
+   tinted: copper on a warm wash, matching the primary action colour. */
+.ff-bug-callout {
+  margin: 0 0 var(--spacing-md);
+  padding: var(--spacing-md);
+  border: 1px solid var(--copper);
+  border-left-width: 3px;
+  border-radius: var(--radius-md);
+  background: rgba(196, 114, 58, 0.10);
+}
+
+.ff-bug-callout__title {
+  margin: 0 0 6px;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--copper-light);
+}
+
+.ff-bug-callout__body {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+/* The filename carries the player's own typed title, so it can be long and can
+   contain anything. Break it anywhere rather than let it widen the dialog. */
+.ff-bug-callout__file {
+  font-weight: 600;
+  color: var(--text-bright, var(--text));
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ff-bug-callout__mail {
+  color: var(--copper-light);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ff-bug-callout__mail:hover,
+.ff-bug-callout__mail:focus-visible {
+  color: var(--gold);
+}
+
+/* "Email this report" is an <a>, not a <button>, so it needs the box model the
+   button base takes for granted. */
+a.ff-bug-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+a.ff-bug-btn:hover,
+a.ff-bug-btn:focus-visible {
+  text-decoration: none;
 }

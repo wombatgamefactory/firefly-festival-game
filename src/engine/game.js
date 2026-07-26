@@ -20,8 +20,10 @@ import {
   createPublicGoalStacks,
   dealPrivateGoals,
 } from './rules.js';
+import { randomiseWaterRewards } from './water-bonuses.js';
 import { applyEndGameBonuses } from './scoring.js';
 import { checkGoalCondition } from './goal-conditions.js';
+import { getMove3BlockReason, getIslandWorkerCap, countAllWorkersOnIsland } from './movement.js';
 
 /**
  * PENDING-ACTION FLAGS (gameState.turnState)
@@ -35,10 +37,13 @@ import { checkGoalCondition } from './goal-conditions.js';
  * every flag is cleared by endTurn() whether or not the UI honoured it.
  *
  *   pendingStartIslandRecruit  number  workers owed that must be placed on one of
- *                                      the two START islands (0 = none). Set by
- *                                      the Crow's 'recruit2' bonus, a private
- *                                      goal's 'worker' reward and a `recruit`
- *                                      pagoda tile reward. R7.
+ *                                      the two START islands, player's choice per
+ *                                      worker (0 = none). Set by the Crow's
+ *                                      'recruit2' bonus, and by whatever part of a
+ *                                      `recruit` pagoda tile reward would not fit
+ *                                      within its own island's worker cap
+ *                                      (R7, R12). Private goals no longer recruit
+ *                                      at all (R11).
  *   pendingBridgeRecruit       object  workers owed by a `W` water bonus, which
  *                              |null   must go on one of the two islands the new
  *                                      bridge connects (R7):
@@ -114,14 +119,26 @@ function createEventFlags() {
 /**
  * Create a new game with the given player configurations
  * playerConfigs = [{ isHuman, name, color, aiDifficulty }, ...]
+ * options = { randomiseWaterRewards, rng } -- setup-screen toggles
  */
-export function createGame(playerConfigs, boardConfig = null) {
+export function createGame(playerConfigs, boardConfig = null, options = {}) {
   const playerCount = playerConfigs.length;
 
   // Select board if not provided
   if (!boardConfig) {
     const boardName = BOARD_FOR_PLAYER_COUNT[playerCount];
     boardConfig = boardName === '12-island' ? BOARD_12 : BOARD_18;
+  }
+
+  // Setup option: shuffle which reward sits on each water cell (the cells
+  // themselves are fixed). COPY the board -- BOARD_12/BOARD_18 are module-level
+  // constants shared by every game in the tab, so randomising in place would
+  // leak into the next game and into the printed layout the tests assert on.
+  if (options.randomiseWaterRewards) {
+    boardConfig = {
+      ...boardConfig,
+      waterBonuses: randomiseWaterRewards(boardConfig.waterBonuses, options.rng ?? Math.random),
+    };
   }
 
   // Create and shuffle island tile deck
@@ -187,12 +204,17 @@ export function createGame(playerConfigs, boardConfig = null) {
     eventFlags: createEventFlags(),
   }));
 
-  // Place starting workers on starter islands (S1 and S2)
+  // Place starting workers on starter islands (S1 and S2), 2 on each.
+  //
+  // These do NOT come out of the personal supply: STARTING_RESOURCES splits the
+  // 12 workers a player owns into `workerOnBoard: 4` and `workersInSupply: 8`, so
+  // the 8 is already what is left AFTER this placement. Subtracting here as well
+  // double-counted it and started everybody on 4 in supply instead of 8 — which
+  // showed up as a player running out of workers a couple of recruits in.
   const starterIslands = getStarterIslands(boardConfig);
   for (let i = 0; i < playerCount; i++) {
     for (const starterIsland of starterIslands) {
       islands[starterIsland.id].workers[i] = 2;
-      players[i].workersInPersonalSupply -= 2;
     }
   }
 
@@ -464,25 +486,30 @@ export function buildPagoda(gameState, islandId) {
  * Pay out an island tile's printed pagoda reward (R8)
  * Shapes, all plain JSON:
  *   { type: 'coins',       amount: n }  n coins, immediately
- *   { type: 'recruit',     amount: n }  n workers straight onto THIS island —
- *                                       see the worker-cap note below
+ *   { type: 'recruit',     amount: n }  n workers onto THIS island as far as its
+ *                                       worker cap allows; any that do not fit
+ *                                       are owed to a START island — see below
  *   { type: 'privateGoal', amount: n }  draw n private goal cards, from the same
  *                                       undealt deck the `PG` water tiles use
  * An empty deck is a no-op, not an error: running out of cards is a legal state.
  *
- * WORKER CAP (Dean, 26 July 2026): "when you get 2 extra workers as an island
- * reward, they go onto the island - even if there is technically no more room."
- * So this placement IGNORES the island's worker cap, and the resulting over-cap
- * island is a legal state that simply persists until those workers walk off.
- * Nothing evicts them at end of turn — §5.3's "the limit must be respected at
- * the end of your turn" is read as governing MOVEMENT, not this reward. Other
- * players still cannot END a movement on an island at or over its cap, which
- * falls out of the existing check in validateWorkerPath() for free.
+ * R12 (Dean, 26 July 2026) REPLACES the earlier over-cap ruling that the old R8b
+ * test locked in. The workers still prefer the island you just built on — but
+ * ONLY while there is room. The island's worker cap is now respected (counting
+ * every player's workers, as caps always do), and the EXCESS is owed to either
+ * start island, the player choosing per worker. So:
  *
- * Note this is the one recruit with no choice attached: the destination is the
- * island you just built on, so unlike the Crow / private-goal / water-reward
- * recruits it needs no pending flag and no prompt — the engine places it here.
- * It is still drawn from the personal supply, so a short supply places fewer.
+ *   room for both  -> both seated here, no prompt, nothing owed
+ *   room for one   -> one seated here, one owed on a start island
+ *   room for none  -> both owed on a start island
+ *
+ * Nothing in the game can push an island above its cap any more, which is what
+ * the old ruling allowed and this one removes.
+ *
+ * Workers come from the personal supply, so a short supply seats fewer here. The
+ * overflow is counted from the ROOM, not from what the supply could pay for: if
+ * the supply ran dry there is nothing left to owe, and startRecruitMode() says so
+ * rather than prompting for a worker that does not exist.
  */
 function awardPagodaTileReward(gameState, player, reward, islandId) {
   if (!reward || !reward.type) return;
@@ -492,11 +519,21 @@ function awardPagodaTileReward(gameState, player, reward, islandId) {
   if (reward.type === 'coins') {
     player.coins += amount;
   } else if (reward.type === 'recruit') {
-    const placed = Math.max(0, Math.min(amount, player.workersInPersonalSupply));
-    if (placed > 0) {
-      const island = gameState.islands[islandId];
-      island.workers[player.id] = (island.workers[player.id] || 0) + placed;
-      player.workersInPersonalSupply -= placed;
+    const island = gameState.islands[islandId];
+    const cap = getIslandWorkerCap(gameState, islandId);
+    const room = cap === null ? amount : Math.max(0, cap - countAllWorkersOnIsland(island));
+
+    const fits = Math.min(amount, room);
+    const seated = Math.max(0, Math.min(fits, player.workersInPersonalSupply));
+    if (seated > 0) {
+      island.workers[player.id] = (island.workers[player.id] || 0) + seated;
+      player.workersInPersonalSupply -= seated;
+    }
+
+    const overflow = amount - fits;
+    if (overflow > 0) {
+      gameState.turnState.pendingStartIslandRecruit =
+        (gameState.turnState.pendingStartIslandRecruit || 0) + overflow;
     }
   } else if (reward.type === 'privateGoal') {
     for (let i = 0; i < amount; i++) {
@@ -504,6 +541,66 @@ function awardPagodaTileReward(gameState, player, reward, islandId) {
       player.privateGoals.push(gameState.availablePrivateGoals.shift());
     }
   }
+}
+
+/**
+ * Resolve the current player's owed recruits WITHOUT asking anyone (R7, R12).
+ *
+ * The two pending-recruit flags are permissions that only the UI knows how to
+ * prompt for, and endTurn() wipes them — so a player with no UI in front of them
+ * forfeits the workers. That was survivable while the Crow was the only source
+ * (and the heuristic bot simply took the coins instead), but R12 can route part
+ * of a medium island's "recruit 2 workers" through the same flag whenever that
+ * island is short of room, and a bot cannot decline a pagoda tile's printed
+ * reward. So the bots call this instead.
+ *
+ * The choice made here is deliberately dull rather than clever: fill the legal
+ * islands in board order, respecting the worker cap (which every recruit obeys
+ * again since R12) and the personal supply. Both starters are uncapped, so a
+ * start-island recruit only ever fails on an empty supply.
+ *
+ * Returns the island ids the workers landed on, in placement order — [] when
+ * nothing was owed or nothing could be placed.
+ */
+export function autoPlaceOwedRecruits(gameState) {
+  const player = gameState.players[gameState.currentPlayerIndex];
+  const turnState = gameState.turnState || {};
+  const placedOn = [];
+
+  const place = (count, candidateIds) => {
+    for (let i = 0; i < count; i++) {
+      if (player.workersInPersonalSupply <= 0) return;
+
+      const target = candidateIds.find(id => {
+        const island = gameState.islands[id];
+        if (!island) return false;
+        const cap = getIslandWorkerCap(gameState, id);
+        return cap === null || countAllWorkersOnIsland(island) < cap;
+      });
+      if (!target) return;
+
+      const island = gameState.islands[target];
+      island.workers[player.id] = (island.workers[player.id] || 0) + 1;
+      player.workersInPersonalSupply -= 1;
+      placedOn.push(target);
+    }
+  };
+
+  const bridgeRecruit = turnState.pendingBridgeRecruit;
+  if (bridgeRecruit && bridgeRecruit.count > 0 && Array.isArray(bridgeRecruit.islands)) {
+    place(bridgeRecruit.count, bridgeRecruit.islands.slice());
+    gameState.turnState.pendingBridgeRecruit = null;
+  }
+
+  if (turnState.pendingStartIslandRecruit > 0) {
+    const starters = gameState.board.islands
+      .filter(def => gameState.islands[def.id] && gameState.islands[def.id].isStarter)
+      .map(def => def.id);
+    place(turnState.pendingStartIslandRecruit, starters);
+    gameState.turnState.pendingStartIslandRecruit = 0;
+  }
+
+  return placedOn;
 }
 
 /**
@@ -560,20 +657,21 @@ export function holdFestival(gameState, islandId) {
     );
   }
 
-  // B2 (§5.4 req. 2): the island must be served by at least as many CONNECTIONS
-  // as the pagoda is tall.
+  // B2 (§5.4 req. 2): the island must be served by at least as many BRIDGES as
+  // the pagoda is tall.
   //
-  // Dean, 25 July 2026: distinct CONNECTIONS, regardless of bridge length and
-  // regardless of how many bridges sit on each. Stacking a second and third
-  // bridge on the same island pair (B10 allows up to 3) does NOT help — the
-  // requirement is that the island is reachable from many directions, not that
-  // a lot of bridge tokens are lying next to it. Every owner counts: it is a
-  // statement about the island, not about the caller.
-  const bridgeCount = countConnectionsOnIsland(gameState, islandId);
+  // Dean, 26 July 2026: individual BRIDGE PIECES, and the length of each is
+  // irrelevant — a 4-cell bridge counts once, exactly as a 1-cell bridge does.
+  // Two bridges stacked on the same island pair (B10 allows up to 3) count as
+  // TWO, so doubling up a crossing is a legitimate way to legalise a taller
+  // pagoda. Every owner counts: it is a statement about the island, not about
+  // the caller. (This reverses the 25 July reading, which counted distinct
+  // neighbouring islands.)
+  const bridgeCount = countBridgesOnIsland(gameState, islandId);
   if (bridgeCount < pagodaHeight) {
     throw new Error(
-      `Pagoda is ${pagodaHeight} floor(s) but only ${bridgeCount} neighbouring island(s) ` +
-      `are bridged to this one — it needs at least ${pagodaHeight}`
+      `Pagoda is ${pagodaHeight} floor(s) but only ${bridgeCount} bridge(s) ` +
+      `touch this island — it needs at least ${pagodaHeight}`
     );
   }
 
@@ -1332,23 +1430,16 @@ function getBridgesOnIsland(gameState, islandId) {
 }
 
 /**
- * B2 (§5.4 req. 2): how many DISTINCT island pairs touching this island carry a
- * bridge — equivalently, how many neighbouring islands it is bridged to.
+ * B2 (§5.4 req. 2): how many BRIDGE PIECES touch this island, every owner
+ * counted.
  *
- * Deliberately NOT getBridgesOnIsland().length. Dean ruled on 25 July 2026 that
- * B2 counts connections, so parallel bridges on one pair count once however many
- * there are and however long they are. Only the festival requirement uses this;
- * MAJORITY and festival SCORING still count bridge pieces, where a second bridge
- * on the same pair is a genuine extra piece.
+ * Dean, 26 July 2026: *"it is the number of unique bridges — the length of these
+ * bridges is not relevant."* So a 4-cell bridge counts once, and two bridges
+ * stacked on the same island pair count twice. This is the same count majority
+ * and festival scoring use; the festival requirement is not a special case.
  */
-export function countConnectionsOnIsland(gameState, islandId) {
-  const connections = new Set();
-  for (const bridge of gameState.bridges) {
-    const conn = getConnection(gameState, bridge.connectionId);
-    if (!conn) continue;
-    if (conn.from === islandId || conn.to === islandId) connections.add(conn.id);
-  }
-  return connections.size;
+export function countBridgesOnIsland(gameState, islandId) {
+  return getBridgesOnIsland(gameState, islandId).length;
 }
 
 /**
@@ -1689,8 +1780,9 @@ export function getValidActions(gameState, playerId) {
     const sizeInfo = islandState.tile && islandState.tile.size ? ISLAND_SIZES[islandState.tile.size] : null;
     const minHeight = sizeInfo && typeof sizeInfo.minFestivalHeight === 'number' ? sizeInfo.minFestivalHeight : 0;
     if (pagodaHeight < minHeight) continue;
-    // B2 counts distinct connections, not bridge pieces — see holdFestival().
-    if (countConnectionsOnIsland(gameState, islandId) < pagodaHeight) continue;
+    // B2 counts bridge PIECES touching the island, any owner, any length — see
+    // holdFestival().
+    if (countBridgesOnIsland(gameState, islandId) < pagodaHeight) continue;
 
     const majority = getIslandMajority(gameState, islandId);
     if (majority.leaders.includes(playerId)) {
@@ -1800,17 +1892,10 @@ export function getValidActions(gameState, playerId) {
     }
   }
 
-  // Move 3 - available if the player has workers to move
-  let totalWorkers = 0;
-  for (const playersWorkers of Object.values(gameState.islands)) {
-    for (const id in playersWorkers.workers) {
-      if (parseInt(id) === playerId) {
-        totalWorkers += playersWorkers.workers[id] || 0;
-      }
-    }
-  }
-
-  if (canMove3 && totalWorkers > 0) {
+  // Move 3 - available only if a worker can actually GO somewhere. Owning
+  // workers is not enough: with no bridge to cross (turn one, every time) the
+  // action would spend the whole main action on nothing.
+  if (canMove3 && getMove3BlockReason(gameState, playerId) === null) {
     actions.push({
       type: 'move3',
       description: 'Move workers',

@@ -17,17 +17,24 @@
  *   R2  the Crow costs 4 VP on every take and needs 4+ VP to take at all.
  *   R1  Lucky Fish is priced off the player's own `fishPlaced`, not a track.
  *   R8  pagoda rewards are printed per tile, not flat coins by island size.
- *   B1/B2 a festival needs the island's minimum pagoda height AND bridges to at
- *       least as many DISTINCT neighbouring islands as the pagoda is tall.
- *       Connections, not bridge pieces (Dean, 25 July 2026) - stacking bridges
- *       on one pair never helps.
+ *   B1/B2 a festival needs the island's minimum pagoda height AND at least as
+ *       many BRIDGES touching the island as the pagoda is tall. Unique bridge
+ *       pieces, any owner; length is irrelevant and a second bridge alongside
+ *       an existing one counts again (Dean, 26 July 2026).
  *   B4  no pagodas on starter islands.
  */
 
 import { getValidActions, getBridgeCells, getIslandMajority } from '../engine/game.js';
 import { getChainBonus, getLongestChain } from '../engine/scoring.js';
 import { describeProgress } from '../engine/goal-conditions.js';
-import { FESTIVAL, ISLAND_SIZES, CROW, LUCKY_FISH_COSTS, STARTING_RESOURCES } from '../engine/rules.js';
+import {
+  FESTIVAL,
+  ISLAND_SIZES,
+  CROW,
+  LUCKY_FISH_COSTS,
+  STARTING_RESOURCES,
+  MAX_BRIDGES_PER_CONNECTION,
+} from '../engine/rules.js';
 
 // ---------------------------------------------------------------------------
 // Tuning constants. All scores are in "roughly VP", so they can be compared.
@@ -286,13 +293,13 @@ function scoreFestival(gameState, action, playerId) {
 /**
  * Everything a festival needs from the island itself, independent of who is
  * asking: not a starter, not already used, a pagoda at least as tall as the
- * island's printed minimum (B1 / R9 - Small 1, Medium 3, Large 5), and bridges
- * to at least as many DISTINCT neighbouring islands as the pagoda is tall
- * (B2, all owners).
+ * island's printed minimum (B1 / R9 - Small 1, Medium 3, Large 5), and at least
+ * as many BRIDGES touching the island as the pagoda is tall (B2, all owners).
  *
- * Note the shape of B2: a tall pagoda on a poorly connected island locks its own
- * festival out, and doubling up an existing connection will never free it.
- * scorePagoda() and scoreBridge() below both price that in.
+ * Note the shape of B2: a tall pagoda still outruns a thinly bridged island, but
+ * the cure is any bridge at all - including a second one alongside an existing
+ * crossing, since B10 allows 3 per pair. scorePagoda() and scoreBridge() below
+ * both price that in.
  */
 function festivalStructureReady(gameState, islandId) {
   const islandState = gameState.islands[islandId];
@@ -307,7 +314,7 @@ function festivalStructureReady(gameState, islandId) {
   const height = islandState.pagoda.floors.length;
   if (height < sizeInfo.minFestivalHeight) return false;
 
-  return countConnectionsOnIsland(gameState, islandId) >= height;
+  return countBridgesOnIsland(gameState, islandId) >= height;
 }
 
 /**
@@ -394,10 +401,11 @@ function scoreBridge(gameState, action, playerId) {
   const presenceWeight = duplicateOfMine ? DUPLICATE_PRESENCE_WEIGHT : 1;
   score += (islandVP(gameState, from) + islandVP(gameState, to)) * FESTIVAL_ODDS * presenceWeight;
 
-  // B2: a festival needs bridged NEIGHBOURS >= pagoda height, so a bridge onto an
-  // island that is one connection short of legalising its own pagoda is worth
-  // more than the raw island rate suggests. Doubling up a pair that is already
-  // bridged moves that count by zero, which festivalUnlockValue() now checks.
+  // B2: a festival needs BRIDGES touching >= pagoda height, so a bridge onto an
+  // island that is one short of legalising its own pagoda is worth more than the
+  // raw island rate suggests. Since 26 July that count is bridge pieces, so
+  // doubling up an already-bridged pair unlocks it just as well - deliberately
+  // NOT gated on `alreadyBridged`.
   score += festivalUnlockValue(gameState, from, connection.id) +
            festivalUnlockValue(gameState, to, connection.id);
 
@@ -499,20 +507,17 @@ function tokenScarcity(player) {
 }
 
 /**
- * B2 value of bridging one more NEIGHBOUR of an island: does it take the island
- * from "pagoda too tall for its connections" to festival-legal?
+ * B2 value of laying one more bridge on an island: does it take the island from
+ * "pagoda taller than its bridge count" to festival-legal?
  *
- * `connectionId` is the connection about to be built. If that pair is already
- * bridged the B2 count does not move at all, so there is nothing to unlock -
- * this is the term that used to pay a duplicate bridge up to 5 VP for work it
- * does not do.
+ * `connectionId` is the connection about to be built, and is deliberately NOT
+ * consulted beyond existing. Dean, 26 July 2026: B2 counts unique bridge PIECES,
+ * so a second bridge alongside one already spanning the same pair advances the
+ * count exactly as a bridge to a fresh neighbour does.
  */
 function festivalUnlockValue(gameState, islandId, connectionId) {
   const islandState = gameState.islands[islandId];
   if (!islandState || islandState.isStarter || islandState.pagoda.sorinCapped) return 0;
-
-  // A second bridge on an already-bridged pair leaves B2 exactly where it was.
-  if (connectionIsBridged(gameState, connectionId)) return 0;
 
   const size = islandState.tile ? islandState.tile.size : null;
   const sizeInfo = size ? ISLAND_SIZES[size] : null;
@@ -521,8 +526,8 @@ function festivalUnlockValue(gameState, islandId, connectionId) {
   const height = islandState.pagoda.floors.length;
   if (height < sizeInfo.minFestivalHeight) return 0;
 
-  const bridged = countConnectionsOnIsland(gameState, islandId);
-  return bridged < height && bridged + 1 >= height ? 2.5 : 0;
+  const bridges = countBridgesOnIsland(gameState, islandId);
+  return bridges < height && bridges + 1 >= height ? 2.5 : 0;
 }
 
 /**
@@ -564,32 +569,31 @@ function scorePagoda(gameState, action, playerId) {
   // B1/B2: where does this floor leave the island's festival eligibility?
   if (sizeInfo) {
     const height = islandState.pagoda.floors.length;
-    // B2 counts bridged NEIGHBOURS, not bridge pieces, so an island ringed with
-    // three bridges to the same neighbour still only supports a 1-floor pagoda.
-    const bridges = countConnectionsOnIsland(gameState, islandId);
-    const degree = islandDegree(gameState, islandId);
+    // B2 counts bridge PIECES touching the island, any owner, any length (Dean,
+    // 26 July 2026), so a second bridge alongside an existing crossing counts.
+    const bridges = countBridgesOnIsland(gameState, islandId);
+    const capacity = islandBridgeCapacity(gameState, islandId);
 
-    // Could this island EVER host a festival? B2 needs bridged neighbours >= the
-    // pagoda's height and B1 needs the tile's printed minimum, so an island with
-    // fewer connections than that minimum is out of the running from setup, no
-    // matter how anybody plays. That is not rare: on the 12-island board only 1
-    // of 10 islands has the 5 connections a Large tile needs.
-    const canEverHost = degree >= sizeInfo.minFestivalHeight;
+    // Could this island EVER host a festival? B2 needs bridges >= the pagoda's
+    // height and B1 needs the tile's printed minimum. Since a connection carries
+    // up to 3 bridges, even a 2-connection island can hold 6 - above the 5-floor
+    // pagoda maximum - so under the piece-counting rule this is almost never the
+    // answer. Kept because the board data, not this bot, decides that.
+    const canEverHost = capacity >= sizeInfo.minFestivalHeight;
 
     if (!canEverHost) {
       // No festival to protect and none to chase. Floors here still pay through
       // the Empire and Tower goals below, and still count for majority, so this
       // is neither encouraged nor blocked - just left to the goal terms.
-    } else if (height + 1 > degree) {
+    } else if (height + 1 > capacity) {
       // PERMANENT, and it kills a festival that was genuinely available. The
-      // pagoda would stand taller than the island has neighbours, so B2 can
-      // never be met however many bridges get built, and floors never come back
-      // down. Large enough to lose to almost anything else, because it forfeits
-      // the whole island rather than delaying it.
+      // pagoda would stand taller than the island could ever carry in bridges,
+      // and floors never come back down. Large enough to lose to almost anything
+      // else, because it forfeits the whole island rather than delaying it.
       score -= 12;
     } else if (height + 1 > bridges) {
       // Recoverable: the pagoda out-grows the bridges BUILT so far, but the
-      // island has the connections spare, so a later bridge reopens it.
+      // island has room for more, so a later bridge reopens it.
       score -= 3;
     } else if (height + 1 >= sizeInfo.minFestivalHeight) {
       // The island becomes (or stays) festival-legal.
@@ -615,6 +619,11 @@ function pagodaRewardVP(reward) {
     case 'coins':
       return (reward.amount || 0) * COIN_VP;
     case 'recruit':
+      // R12: these land on the island the floor was built on while it has room
+      // under its cap, and overflow to a start island. Valued as plain workers —
+      // pricing the split would need the island's occupancy, and the caller that
+      // wants it (scorePagodaBuild) is choosing between islands, not between
+      // destinations.
       return (reward.amount || 0) * WORKER_VP;
     case 'privateGoal':
       return PRIVATE_GOAL_DRAW_VP;
@@ -687,8 +696,9 @@ function scoreCrow(gameState, action, playerId) {
   // Roughly even odds somebody takes it back off us before the end.
   const risk = CROW.endGamePenalty * 0.5;
 
-  // R7 sends a `recruit2` bonus to a START island, and nothing in the engine
-  // places those workers for a headless bot, so the coins are the usable half.
+  // R7 sends a `recruit2` bonus to a START island. The workers are no longer
+  // lost to a headless bot (autoPlaceOwedRecruits() seats them), but the coins
+  // are still the simpler half to value, so the choice stays coins.
   return {
     score: -CROW.takeCost + income - risk,
     action: { ...action, bonusChoice: action.bonusChoice || 'coins3' },
@@ -1049,26 +1059,28 @@ function bestOnwardValue(gameState, playerId, network, from) {
  *
  * What actually makes an island dead:
  *   - its festival has been held (sorinCapped) - closed to everything; or
- *   - its pagoda is already taller than the island has NEIGHBOURS, so B2 can
- *     never be satisfied however many bridges get built. Floors only ever go up,
- *     so this is permanent. On the 12-island board 9 of 10 islands have fewer
- *     than 5 connections, so a 5-floor pagoda strands most of them - see
- *     scorePagoda(), which now prices that in before building the fatal floor.
+ *   - its pagoda is already taller than the island could ever carry in bridges,
+ *     so B2 can never be satisfied however much gets built. Floors only ever go
+ *     up, so this is permanent. Under the 26 July piece-counting rule the
+ *     capacity is 3 bridges per connection, which puts every island on both
+ *     boards above the 5-floor pagoda maximum - so this arm should now be
+ *     unreachable in practice, and is kept as a guard rather than a prediction.
  */
 function isIslandSpent(gameState, islandId) {
   const islandState = gameState.islands[islandId];
   if (!islandState || islandState.isStarter) return false;
   if (islandState.pagoda.sorinCapped) return true;
-  return islandState.pagoda.floors.length > islandDegree(gameState, islandId);
+  return islandState.pagoda.floors.length > islandBridgeCapacity(gameState, islandId);
 }
 
 /**
- * How many connections the board gives this island - the ceiling on its B2
- * count, since a connection can be bridged at most once for B2 purposes.
+ * The most bridges this island could ever carry, and so the ceiling on its B2
+ * count: every connection the board gives it, each filled to the B10 limit of 3.
  */
-function islandDegree(gameState, islandId) {
+function islandBridgeCapacity(gameState, islandId) {
   const connections = (gameState.board && gameState.board.connections) || [];
-  return connections.filter(c => c.from === islandId || c.to === islandId).length;
+  const degree = connections.filter(c => c.from === islandId || c.to === islandId).length;
+  return degree * MAX_BRIDGES_PER_CONNECTION;
 }
 
 /**
@@ -1132,17 +1144,12 @@ function getBridgesOnIsland(gameState, islandId) {
 }
 
 /**
- * DUPLICATES ENGINE HELPER countConnectionsOnIsland().
- * B2 counts distinct bridged island pairs, NOT bridge pieces (Dean, 25 July
- * 2026), so this is the only bridge count the festival requirement may use.
- * Majority and festival scoring still count pieces - see countIslandPieces().
+ * DUPLICATES ENGINE HELPER countBridgesOnIsland().
+ * B2 counts unique bridge PIECES touching the island, any owner, any length
+ * (Dean, 26 July 2026) - the same count majority and festival scoring use.
  */
-function countConnectionsOnIsland(gameState, islandId) {
-  const connections = new Set();
-  for (const bridge of getBridgesOnIsland(gameState, islandId)) {
-    connections.add(bridge.connectionId);
-  }
-  return connections.size;
+function countBridgesOnIsland(gameState, islandId) {
+  return getBridgesOnIsland(gameState, islandId).length;
 }
 
 /** How many bridges this player already owns on a given connection (B10 caps at 3). */

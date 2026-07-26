@@ -14,8 +14,14 @@ import {
   completePrivateGoal,
   takeCrowGoal,
   spendLuckyFish,
+  autoPlaceOwedRecruits,
 } from '../engine/game.js';
-import { ISLAND_SIZES, CROW, LUCKY_FISH_COSTS } from '../engine/rules.js';
+import { CROW, LUCKY_FISH_COSTS } from '../engine/rules.js';
+import {
+  getIslandWorkerCap,
+  countAllWorkersOnIsland,
+  findMovementDestinations,
+} from '../engine/movement.js';
 import { getIslandName } from '../engine/boards.js';
 import { renderSetupScreen } from './setup.js';
 import {
@@ -25,16 +31,30 @@ import {
   renderEndScreen,
   setActionModeInfo,
   getActionModeInfo,
+  setUndoAvailable,
   pendingEntitlementFor,
   describeEntitlement,
+  getBridgeIslandReason,
   getFestivalBlockReason,
   getPagodaBlockReason,
   nextLuckyFishForPlayer,
 } from './board-render.js';
 import { decideAction as getRandomAction } from '../bots/randomBot.js';
 import { decideAction as getHeuristicAction } from '../bots/heuristicBot.js';
+import {
+  installErrorCapture,
+  registerStateProvider,
+  recordAction,
+  recordEvent,
+} from './bug-report-capture.js';
+import { mountBugReporter } from './bug-report-ui.js';
 
 let gameState = null;
+
+// Snapshots of gameState taken before each action of the CURRENT turn. End Turn
+// is the commit point: clearUndoStack() empties this in finishTurn(), so Undo
+// can never reach back past the start of the turn being played, into a rival's
+// turn, or into information the current player should not be able to re-see.
 let undoStack = [];
 let isProcessing = false;
 let currentActionMode = null;
@@ -46,16 +66,110 @@ let recruitMode = null;
 // Move 3 lets a player move at most three workers per action
 const MOVE3_MAX = 3;
 
+// ---------------------------------------------------------------------------
+// Bug-report logging
+//
+// The single most useful thing in a bug report is the list of what the player
+// did in the ten seconds before the problem, so every action the engine applies
+// is written down here. Both helpers swallow everything: the capture module
+// already promises never to throw, and this is the belt to that pair of braces.
+// A logging failure must never cost anybody a turn, so a broken log is simply a
+// quieter report rather than a dead game.
+// ---------------------------------------------------------------------------
+
+/** The player whose choice is being recorded — always the one on turn. */
+function actingPlayer() {
+  if (!gameState || !gameState.players) return null;
+  return gameState.players[gameState.currentPlayerIndex] || null;
+}
+
+/** Record one action against the player on turn. Never throws. */
+function logAction(type, detail, player = actingPlayer()) {
+  try {
+    recordAction({
+      type,
+      playerId: player ? player.id : null,
+      playerName: player ? player.name : null,
+      turnCount: gameState ? gameState.turnCount : null,
+      detail,
+    });
+  } catch (e) {
+    // Deliberately silent — see the note above.
+  }
+}
+
+/** A one-line name for a UI action, for the event log's message field. */
+function describeAction(action) {
+  if (!action) return '(no action)';
+  if (typeof action === 'string') return action;
+  const parts = [String(action.type)];
+  if (action.islandId) parts.push(`island ${action.islandId}`);
+  if (action.startingLocation) parts.push('starting location');
+  return parts.join(' · ');
+}
+
+/** Record one event line ('error' | 'warn' | 'info' | 'ui'). Never throws. */
+function logEvent(kind, message, detail) {
+  try {
+    recordEvent(kind, message, detail);
+  } catch (e) {
+    // Deliberately silent — see the note above.
+  }
+}
+
 async function main() {
   const app = document.getElementById('app');
 
   // Show setup screen
   renderSetupScreen(app, onGameStart);
+
+  // Start listening before anything else can go wrong, so a failure during the
+  // very first render still lands in the event log.
+  installErrorCapture();
+
+  // A CLOSURE, not a snapshot: every one of these bindings is reassigned as the
+  // player clicks, and the report has to see them as they are at capture time.
+  registerStateProvider(() => ({
+    gameState,
+    currentActionMode,
+    actionModeData,
+    bridgeMovementMode,
+    move3Mode,
+    recruitMode,
+    isProcessing,
+    undoStackDepth: undoStack.length,
+  }));
+
+  // Mounted on <body>, NOT on #app: updateGameDisplay() rewrites #app.innerHTML
+  // on every refresh and would delete the button mid-game. Mounting here also
+  // means the reporter is available on the setup screen and the end screen,
+  // which is where two of the more awkward bugs have been seen.
+  mountBugReporter(document.body);
 }
 
-function onGameStart(playerConfigs) {
-  // Create game
-  gameState = createGame(playerConfigs);
+function onGameStart(playerConfigs, options = {}) {
+  // Create game — null board means "pick it from the player count"; the options
+  // bag carries the setup-screen toggles.
+  gameState = createGame(playerConfigs, null, options);
+  clearUndoStack();
+
+  // The seat layout and the board are the two things a report cannot be read
+  // without — a bug that only bites at five players, or only on the large map,
+  // is invisible unless the log says which game this was. The water-reward
+  // toggle joins them: with it on, the rewards are no longer where the printed
+  // board says, so a report about the wrong reward is unreadable without it.
+  logAction('gameStart', {
+    board: gameState.board ? gameState.board.name : null,
+    randomiseWaterRewards: !!options.randomiseWaterRewards,
+    playerCount: gameState.players.length,
+    players: gameState.players.map(p => ({
+      id: p.id,
+      name: p.name,
+      isHuman: !!p.isHuman,
+      color: p.color,
+      aiDifficulty: p.aiDifficulty ?? null,
+    })),
+  });
 
   // Render game screen
   const app = document.getElementById('app');
@@ -95,17 +209,40 @@ async function autoPlayGame() {
     if (decision && !decision.endTurn) {
       try {
         const result = executeAction(gameState, decision);
+
+        // R7/R12 — a recruit is owed as a turnState flag for the player to place,
+        // and endTurn() wipes anything still outstanding. A bot has nobody to
+        // prompt, so the engine picks for it; without this a bot that builds on a
+        // medium island (or bridges over a `W` tile) silently forfeits the
+        // workers it just earned.
+        const recruited = autoPlaceOwedRecruits(gameState);
+        if (recruited.length > 0) {
+          logAction('recruit', { islandIds: recruited, via: 'ai' }, currentPlayer);
+        }
+
         updateGameDisplay(gameState);
         // A rival's festival can swing 25 points; hold the bot loop until the
-        // player has read the breakdown and pressed OK.
-        if (decision.type === 'festival' && result) {
+        // player has read the breakdown and pressed OK. With every seat on AI
+        // there is nobody to press it, so the modal would just stall a game
+        // meant to run itself — the breakdown is still in the action log.
+        if (decision.type === 'festival' && result && hasHumanPlayer()) {
           await showFestivalResult(result);
         }
       } catch (e) {
+        // A bot proposing an illegal action means the bot and the engine
+        // disagree about the rules, which is a real bug and not just noise —
+        // the decision is logged alongside the message so it can be replayed.
+        logEvent('error', `AI action failed: ${e.message}`, {
+          player: currentPlayer.name,
+          playerId: currentPlayer.id,
+          decision,
+        });
         console.error('AI action failed:', e.message);
       }
     } else {
       // End turn
+      logAction('endTurn', { via: 'ai', reason: decision ? 'bot passed' : 'no decision' },
+        currentPlayer);
       endTurn(gameState);
       checkEndGame(gameState);
       updateGameDisplay(gameState);
@@ -125,37 +262,79 @@ async function autoPlayGame() {
  * caller shows in the festival modal.
  */
 function executeAction(gameState, action) {
+  // Captured BEFORE the engine runs. Human and AI actions both come through
+  // here, so this is the one choke point where every applied action can be
+  // logged, and the actor has to be read first: holdFestival() calls
+  // checkEndGame(), which can flip the game over underneath us.
+  const actor = actingPlayer();
+
+  // `result` replaces what used to be an early `return holdFestival(...)`, so
+  // the festival's own log line can carry the scoring headline. The value
+  // handed back is unchanged: the breakdown for a festival, null for the rest.
+  let result = null;
+
   switch (action.type) {
     case 'bridge':
       buildBridge(gameState, action.connectionId, action.workerMovements || [], action.cells || []);
+      logAction('bridge', {
+        connectionId: action.connectionId,
+        cellCount: (action.cells || []).length,
+        workerMovements: action.workerMovements,
+      }, actor);
       break;
 
     case 'pagoda':
       buildPagoda(gameState, action.islandId);
+      logAction('pagoda', { islandId: action.islandId }, actor);
       break;
 
     case 'festival':
-      return holdFestival(gameState, action.islandId);
+      result = holdFestival(gameState, action.islandId);
+      logAction('festival', {
+        islandId: action.islandId,
+        // §6 pays four ways at once; these are the numbers the whole breakdown
+        // is derived from, so they are enough to check the arithmetic against.
+        pagodaHeight: result ? result.pagodaHeight : null,
+        bridgeCount: result ? result.bridgeCount : null,
+        callerVP: festivalCallerVP(result),
+        sorinRemaining: result ? result.sorinRemaining : null,
+      }, actor);
+      break;
 
     case 'move3':
       if (action.movements) {
         move3(gameState, action.movements);
+        logAction('move3', { movements: action.movements }, actor);
       }
       break;
 
     case 'completePublicGoal':
       completePublicGoal(gameState, action.stackIndex);
+      logAction('completePublicGoal', { stackIndex: action.stackIndex }, actor);
       break;
 
     case 'completePrivateGoal':
       completePrivateGoal(gameState, action.goalIndex);
+      logAction('completePrivateGoal', { goalIndex: action.goalIndex }, actor);
       break;
 
     default:
       throw new Error(`Unknown action type: ${action.type}`);
   }
 
-  return null;
+  return result;
+}
+
+/** True while at least one seat is a person who could read a modal. */
+function hasHumanPlayer() {
+  return !!(gameState && gameState.players && gameState.players.some(p => p.isHuman));
+}
+
+/** The VP the festival's caller took from it, or null if the breakdown is odd. */
+function festivalCallerVP(result) {
+  if (!result || !Array.isArray(result.players)) return null;
+  const row = result.players.find(entry => entry.id === result.callerId);
+  return row && typeof row.totalVP === 'number' ? row.totalVP : null;
 }
 
 /** Show the festival breakdown and resolve once the player presses OK. */
@@ -170,14 +349,21 @@ function showFestivalResult(result) {
 }
 
 function onPlayerAction(actionOrType) {
-  if (isProcessing || gameState.gameOver) {
-    return;
-  }
-
   // Handle both string action type and full action object
   let action = typeof actionOrType === 'string'
     ? { type: actionOrType }
     : actionOrType;
+
+  if (isProcessing || gameState.gameOver) {
+    // The commonest form of "I clicked and nothing happened": a click that
+    // arrived while a bot was mid-turn, or after the game had already ended.
+    // Silent by design, and invisible in a report unless it is written down.
+    logEvent('ui', `Click ignored: ${describeAction(action)}`, {
+      isProcessing,
+      gameOver: !!gameState.gameOver,
+    });
+    return;
+  }
 
   // End Turn — always available, cancels any active action mode first.
   //
@@ -186,10 +372,14 @@ function onPlayerAction(actionOrType) {
   // the player saying they are done.
   if (action.type === 'endTurn') {
     if (!gameState.players[gameState.currentPlayerIndex].isHuman) {
+      logEvent('ui', 'End Turn ignored — it is not a human player’s turn', {
+        currentPlayerIndex: gameState.currentPlayerIndex,
+      });
       return; // Not your turn to end
     }
     if (!gameState.turnState || !gameState.turnState.mainActionDone) {
       if (!confirm('You have not taken your main action. End turn anyway?')) {
+        logEvent('ui', 'End Turn cancelled at the unused-main-action prompt', null);
         return;
       }
     }
@@ -203,7 +393,24 @@ function onPlayerAction(actionOrType) {
   // (R2: there is no `crowReturn` any more — the Crow has no buyback.)
 
   if (action.type === 'cancelMode') {
+    if (currentActionMode) {
+      logAction('cancelAction', { mode: currentActionMode });
+    }
     cancelSimpleMode();
+    return;
+  }
+
+  // A bridge route the player cannot build, clicked anyway. The renderer shows
+  // these deliberately (a hidden marker reads as a dead board), so the refusal
+  // is explained here and recorded — an alert nobody wrote down is exactly the
+  // "I saw an error and then got stuck" report with the error missing.
+  if (action.type === 'bridgeRouteRefused') {
+    logEvent('ui', `Bridge route refused from ${action.fromIslandId}: ${action.reason}`, {
+      fromIslandId: action.fromIslandId,
+      destination: action.destination,
+    });
+    alert(`You cannot build this bridge yet.\n\n${action.reason}\n\n`
+      + 'Press Cancel to choose a different action.');
     return;
   }
 
@@ -259,6 +466,21 @@ function onPlayerAction(actionOrType) {
     // Bridge mode needs special three-step handling
     if (currentActionMode === 'bridge') {
       if (!actionModeData.fromIslandId) {
+        // §5.1 — refuse an island with no buildable route BEFORE committing to
+        // it, the same way pagoda and festival refuse an island below. Picking a
+        // dead island used to leave the player staring at markers that all said
+        // no when clicked, with the mode still open around them.
+        const blocked = getBridgeIslandReason(
+          gameState, action.islandId, gameState.currentPlayerIndex);
+        if (blocked) {
+          logEvent('ui', `Bridge refused from ${action.islandId}: ${blocked}`, {
+            islandId: action.islandId,
+            playerId: gameState.currentPlayerIndex,
+          });
+          alert(`You cannot start a bridge from ${getIslandName(action.islandId)}.\n\n${blocked}`);
+          return;
+        }
+
         // First click: select source island
         actionModeData.fromIslandId = action.islandId;
         actionModeData.phase = 'selectStartingLocation';
@@ -281,6 +503,12 @@ function onPlayerAction(actionOrType) {
         const blocked = getPagodaBlockReason(
           gameState, action.islandId, gameState.currentPlayerIndex);
         if (blocked) {
+          // "I couldn't build there" — recorded with the rule sentence the
+          // player was shown, so the report answers the complaint directly.
+          logEvent('ui', `Pagoda refused on ${action.islandId}: ${blocked}`, {
+            islandId: action.islandId,
+            playerId: gameState.currentPlayerIndex,
+          });
           alert(`You cannot build a pagoda on ${action.islandId}.\n\n${blocked}`);
           return;
         }
@@ -291,6 +519,12 @@ function onPlayerAction(actionOrType) {
         const blocked = getFestivalBlockReason(
           gameState, action.islandId, gameState.currentPlayerIndex);
         if (blocked) {
+          // The first of the two standing complaints. The reason string is the
+          // whole answer, so it goes in the log verbatim.
+          logEvent('ui', `Festival refused on ${action.islandId}: ${blocked}`, {
+            islandId: action.islandId,
+            playerId: gameState.currentPlayerIndex,
+          });
           alert(`You cannot hold a festival on ${getIslandName(action.islandId)}.\n\n${blocked}`);
           return;
         }
@@ -310,6 +544,13 @@ function onPlayerAction(actionOrType) {
       const connectionId = findConnectionIdFromStartingLocation(gameState, fromIslandId, startingLocation);
 
       if (!connectionId) {
+        // The second standing complaint. There is no connection in the board
+        // data along the line the player picked, so name the line: nine times
+        // out of ten the edge cell they clicked points at open water.
+        logEvent('ui', `Bridge refused: no connection from ${fromIslandId} along this line`, {
+          fromIslandId,
+          startingLocation,
+        });
         alert('Cannot build a bridge from this location');
         return;
       }
@@ -329,6 +570,10 @@ function onPlayerAction(actionOrType) {
   // Handle bridge movement adjustments (arrow buttons)
   if (action.type === 'bridgeMovementAdjust') {
     if (!bridgeMovementMode) {
+      logEvent('warn', 'bridgeMovementAdjust arrived with no bridgeMovementMode active', {
+        currentActionMode,
+        direction: action.direction,
+      });
       console.warn('[main.js] bridgeMovementAdjust but no bridgeMovementMode active');
       return;
     }
@@ -366,6 +611,9 @@ function onPlayerAction(actionOrType) {
   // Handle bridge movement confirmation
   if (action.type === 'bridgeMovementConfirm') {
     if (!bridgeMovementMode) {
+      logEvent('warn', 'bridgeMovementConfirm arrived with no bridgeMovementMode active', {
+        currentActionMode,
+      });
       console.warn('[main.js] bridgeMovementConfirm but no bridgeMovementMode active');
       return;
     }
@@ -410,6 +658,17 @@ function onPlayerAction(actionOrType) {
     // A `W` water reward collected by this bridge left
     // turnState.pendingBridgeRecruit set (R7); those workers are placed before
     // anything else, so the board is settled before the player picks again.
+    // Workers are moved here rather than by the engine, so this is the only
+    // place the movement can be recorded — without it a report shows workers
+    // that teleported after the bridge went in.
+    logAction('bridgeWorkerMove', {
+      connectionId: bridgeMovementMode.connectionId,
+      fromIslandId,
+      toIslandId,
+      fromToCount: bridgeMovementMode.fromToCount,
+      toFromCount: bridgeMovementMode.toFromCount,
+    }, player);
+
     bridgeMovementMode = null;
     currentActionMode = null;
     actionModeData = {};
@@ -419,19 +678,29 @@ function onPlayerAction(actionOrType) {
     return;
   }
 
-  // The four panel-driven side modes commit nothing until a panel button is
-  // pressed, so clicking a different action button just switches to it rather
-  // than appearing to do nothing. (Bridge / pagoda / festival / move3 are left
-  // alone: they may already hold a partial selection.)
-  const PANEL_MODES = ['publicGoal', 'privateGoal', 'crow', 'fish'];
-  const ACTION_BUTTONS = ['bridge', 'pagoda', 'move3', 'festival', ...PANEL_MODES];
+  // Switching action while a mode is open.
+  //
+  // None of these modes has committed anything yet — bridge, pagoda and
+  // festival hold at most a partial selection, and the four panel modes commit
+  // nothing until a panel button is pressed — so a click on another action
+  // button switches to it, and a click on the button that is already lit toggles
+  // the mode off. Both used to be swallowed for bridge / pagoda / festival,
+  // which is how a player who picked an island they could not build on ended up
+  // with no way back to the action list.
+  //
+  // Move 3 is deliberately NOT here: it applies each movement as it is made, so
+  // it owns its own exit (the panel's Done / Cancel button).
+  const CANCELLABLE_MODES = ['bridge', 'pagoda', 'festival',
+    'publicGoal', 'privateGoal', 'crow', 'fish'];
+  const ACTION_BUTTONS = ['bridge', 'pagoda', 'move3', 'festival',
+    'publicGoal', 'privateGoal', 'crow', 'fish'];
   if (currentActionMode
-      && PANEL_MODES.includes(currentActionMode)
-      && action.type !== currentActionMode
+      && CANCELLABLE_MODES.includes(currentActionMode)
       && ACTION_BUTTONS.includes(action.type)) {
-    currentActionMode = null;
-    actionModeData = {};
-    setActionModeInfo(null);
+    const switchingTo = action.type === currentActionMode ? null : action.type;
+    logAction('cancelAction', { mode: currentActionMode, switchingTo });
+    cancelSimpleMode();
+    if (!switchingTo) return; // Pressed the lit button: they wanted out, not in.
   }
 
   // If no current mode, set up the action mode
@@ -454,9 +723,25 @@ function onPlayerAction(actionOrType) {
         return;
 
       default:
+        // An action type nobody handles. Almost always a board click arriving
+        // with no mode to receive it, which looks to the player like a dead
+        // board rather than like a click landing nowhere.
+        logEvent('ui', `Unhandled action with no active mode: ${describeAction(action)}`, {
+          action: { ...action },
+        });
         return;
     }
   }
+
+  // Falling out of the bottom means a mode IS active and every handler above
+  // declined the click — pressing Bridge while half-way through a pagoda, say.
+  // Nothing happens on screen and nothing is said, which is precisely the
+  // "I clicked X and the game ignored me" report, so it is recorded here.
+  logEvent('ui', `Click swallowed by '${currentActionMode}' mode: ${describeAction(action)}`, {
+    currentActionMode,
+    actionModeData: { ...actionModeData },
+    action: { ...action },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -527,12 +812,28 @@ function enterSideActionMode(actionType) {
 }
 
 /**
- * Leave a side-action mode without committing anything. Safe for every mode
- * that has no partially-applied state (Move 3 and recruit have their own exits).
+ * Leave an action mode without committing anything. Safe for every mode that
+ * has no partially-applied state — the four side-action panels, and bridge /
+ * pagoda / festival, which hold nothing but a selection until the action lands.
+ * (Move 3 and recruit apply as they go and have their own exits.)
  */
 function cancelSimpleMode() {
+  // Move 3 has already put workers on the board, so it cannot just be dropped —
+  // it has to go out through its own exit, which stops here and closes the
+  // mode's own state as well. A recruit is owed workers and is not cancellable
+  // at all (the panel's "Skip remaining" is the way out of that one).
+  if (recruitMode) return;
+  if (move3Mode) {
+    cancelMove3();
+    return;
+  }
+
   currentActionMode = null;
   actionModeData = {};
+  // A cancelled bridge leaves `fromIslandId` in the DOM dataset the renderer
+  // reads, so it has to be cleared here too or the starting-location markers
+  // outlive the mode that put them there.
+  storeActionModeData();
   setActionModeInfo(null);
   updateGameDisplay(gameState);
 }
@@ -572,13 +873,15 @@ function handleClaimPublicGoal(stackIndex) {
     pushUndoSnapshot();
     completePublicGoal(gameState, stackIndex);
   } catch (e) {
-    undoStack.pop();
+    logEvent('error', `completePublicGoal refused: ${e.message}`, { stackIndex });
+    discardUndoSnapshot();
     isProcessing = false;
     alert(e.message);
     updateGameDisplay(gameState);
     return;
   }
   isProcessing = false;
+  logAction('completePublicGoal', { stackIndex });
 
   currentActionMode = null;
   actionModeData = {};
@@ -595,9 +898,11 @@ function handleClaimPublicGoal(stackIndex) {
  * obtained:
  *
  *   turnState.pendingStartIslandRecruit  (a number)
- *     The Crow bonus. Each worker goes on EITHER START ISLAND, player's choice.
- *     (Private goals no longer recruit at all — R11 — and the medium-island
- *     pagoda reward places its own workers on that island — R10.)
+ *     The Crow bonus, or the OVERFLOW of a medium island's "recruit 2 workers"
+ *     pagoda reward — the part that did not fit within that island's worker cap
+ *     (R12). Each worker goes on EITHER START ISLAND, player's choice. A reward
+ *     that fitted entirely on its own island sets nothing and prompts for
+ *     nothing. (Private goals no longer recruit at all — R11.)
  *
  *   turnState.pendingBridgeRecruit  ({ count, islands: [fromId, toId] } | null)
  *     A `W` water reward collected by a bridge just built. Each worker goes on
@@ -611,7 +916,7 @@ function handleClaimPublicGoal(stackIndex) {
  * The flags live on turnState and are cleared here as they are consumed, so a
  * worker can never be placed twice or leak into the next turn.
  */
-function applyPendingRecruits(onDone) {
+function applyPendingRecruits(onDone, options = {}) {
   const finish = typeof onDone === 'function' ? onDone : () => updateGameDisplay(gameState);
   const turnState = gameState.turnState || {};
 
@@ -620,7 +925,7 @@ function applyPendingRecruits(onDone) {
     const count = bridgeRecruit.count;
     const islands = bridgeRecruit.islands.slice();
     gameState.turnState.pendingBridgeRecruit = null;
-    startRecruitMode(count, () => applyPendingRecruits(onDone), {
+    startRecruitMode(count, () => applyPendingRecruits(onDone, options), {
       source: 'bridge',
       islands,
     });
@@ -630,7 +935,13 @@ function applyPendingRecruits(onDone) {
   if (turnState.pendingStartIslandRecruit > 0) {
     const count = turnState.pendingStartIslandRecruit;
     gameState.turnState.pendingStartIslandRecruit = 0;
-    startRecruitMode(count, () => applyPendingRecruits(onDone), { source: 'start' });
+    startRecruitMode(count, () => applyPendingRecruits(onDone, options), {
+      source: 'start',
+      // Why these particular workers are being asked about. R12's overflow is the
+      // one recruit a player can be surprised by — they built on an island and
+      // expected the workers to land there — so the caller can explain it.
+      note: options.startNote || null,
+    });
     return;
   }
 
@@ -654,13 +965,15 @@ function handleClaimPrivateGoal(goalIndex) {
     pushUndoSnapshot();
     completePrivateGoal(gameState, goalIndex);
   } catch (e) {
-    undoStack.pop();
+    logEvent('error', `completePrivateGoal refused: ${e.message}`, { goalIndex });
+    discardUndoSnapshot();
     isProcessing = false;
     alert(e.message);
     updateGameDisplay(gameState);
     return;
   }
   isProcessing = false;
+  logAction('completePrivateGoal', { goalIndex });
 
   currentActionMode = null;
   actionModeData = {};
@@ -694,6 +1007,10 @@ function handleCrowTake(bonusChoice) {
   // Entry requirement, mirrored from takeCrowGoal() so the player is refused
   // here with an explanation rather than by a raw engine throw
   if (player.score < CROW.entryRequirement) {
+    logEvent('ui', `Crow refused: ${player.score} VP, needs ${CROW.entryRequirement}+`, {
+      score: player.score,
+      entryRequirement: CROW.entryRequirement,
+    });
     alert(`You need at least ${CROW.entryRequirement} VP to take the Crow, and you have `
       + `${player.score}.`);
     return;
@@ -724,13 +1041,21 @@ function handleCrowTake(bonusChoice) {
     pushUndoSnapshot();
     takeCrowGoal(gameState, bonusChoice);
   } catch (e) {
-    undoStack.pop();
+    logEvent('error', `takeCrowGoal refused: ${e.message}`, { bonusChoice });
+    discardUndoSnapshot();
     isProcessing = false;
     alert(e.message);
     updateGameDisplay(gameState);
     return;
   }
   isProcessing = false;
+  // R2 — the 4 VP is charged on every take, so the score before and after is
+  // the fact most often disputed in a report about the Crow.
+  logAction('crowTake', {
+    bonus: bonusChoice,
+    tookFrom: holder && holder.id !== player.id ? holder.name : null,
+    scoreAfter: player.score,
+  }, player);
 
   currentActionMode = null;
   actionModeData = {};
@@ -763,11 +1088,19 @@ function handleFishChoose(extraAction) {
   const player = gameState.players[gameState.currentPlayerIndex];
   const next = nextLuckyFishForPlayer(player);
   if (!next) {
+    logEvent('ui', 'Lucky Fish refused: all three fish are already in the Palace', {
+      fishPlaced: player.fishPlaced,
+    });
     alert('All 3 of your fish are already in the Palace. They come back when a festival is '
       + 'held on an island where you have a worker.');
     return;
   }
   if (player.coins < next.cost) {
+    logEvent('ui', `Lucky Fish refused: costs ${next.cost} coins, player has ${player.coins}`, {
+      cost: next.cost,
+      coins: player.coins,
+      extraAction,
+    });
     alert(`Your next fish costs ${next.cost} coins and you have ${player.coins}.`);
     return;
   }
@@ -777,13 +1110,22 @@ function handleFishChoose(extraAction) {
     pushUndoSnapshot();
     spendLuckyFish(gameState, extraAction);
   } catch (e) {
-    undoStack.pop();
+    logEvent('error', `spendLuckyFish refused: ${e.message}`, { extraAction });
+    discardUndoSnapshot();
     isProcessing = false;
     alert(e.message);
     updateGameDisplay(gameState);
     return;
   }
   isProcessing = false;
+  // R1 — the price comes off this player's own 3/5/7 ladder, so the cost paid
+  // and the rung they are now on are both worth having.
+  logAction('luckyFish', {
+    extraAction,
+    cost: next.cost,
+    fishPlaced: player.fishPlaced,
+    coinsAfter: player.coins,
+  }, player);
 
   currentActionMode = null;
   actionModeData = {};
@@ -829,8 +1171,21 @@ function finishTurn() {
     return;
   }
 
+  // Logged BEFORE endTurn(), which rebuilds turnState and moves the seat on —
+  // afterwards there is no way to say whose turn this was or what they spent.
+  logAction('endTurn', {
+    via: 'human',
+    mainActionDone: !!(gameState.turnState && gameState.turnState.mainActionDone),
+    sideActionDone: !!(gameState.turnState && gameState.turnState.sideActionDone),
+  });
+
   endTurn(gameState);
   checkEndGame(gameState);
+
+  // THE COMMIT POINT. Everything played this turn is now final: the snapshots
+  // are dropped so Undo cannot walk back into a turn that has already been
+  // passed on (§ every player's information changes hands at this moment).
+  clearUndoStack();
 
   // Clear any action mode so no stale banner or half-finished selection survives
   currentActionMode = null;
@@ -852,44 +1207,23 @@ function finishTurn() {
 }
 
 // ---------------------------------------------------------------------------
-// Shared worker helpers
-// ---------------------------------------------------------------------------
-
-/**
- * Worker cap for an island. The cap counts ALL players' workers, not just the
- * current player's (plan §3 Q3 — a "full island" is shared capacity). Starter
- * islands carry `tile.size === null` and are uncapped; returns null for those.
- */
-function getIslandWorkerCap(gameState, islandId) {
-  const island = gameState.islands[islandId];
-  const size = island && island.tile ? island.tile.size : null;
-  const sizeInfo = size ? ISLAND_SIZES[size] : null;
-  return sizeInfo && typeof sizeInfo.workerCap === 'number' ? sizeInfo.workerCap : null;
-}
-
-/** Total workers standing on an island, across every player. */
-function countAllWorkersOnIsland(island) {
-  let total = 0;
-  for (const playerId in island.workers) {
-    total += island.workers[playerId] || 0;
-  }
-  return total;
-}
-
-// ---------------------------------------------------------------------------
 // Shared recruit-worker mode (R7)
 //
 // A recruited worker does NOT go "onto any island you occupy". Where it may go
 // is determined by how it was obtained, and the two cases are disjoint:
 //
-//   source: 'start'  -- Crow bonus, private-goal bonus, medium-island pagoda
-//                       reward. Legal targets: the two START islands, only.
+//   source: 'start'  -- Crow bonus, or the part of a medium island's "recruit 2
+//                       workers" pagoda reward that would not fit within that
+//                       island's worker cap (R12). Legal targets: the two START
+//                       islands, only. The engine has already seated whatever
+//                       DID fit, so this prompt only ever asks about the excess.
 //   source: 'bridge' -- a `W` water reward collected by a bridge just built.
 //                       Legal targets: exactly the two islands that bridge
 //                       connects, named in turnState.pendingBridgeRecruit.
 //
 // In both cases the shared worker cap still applies (all players counted), and
-// a start island is uncapped because it carries no tile.
+// a start island is uncapped because it carries no tile. Since R12 there is no
+// recruit anywhere in the game that may exceed an island's cap.
 // ---------------------------------------------------------------------------
 
 /**
@@ -901,6 +1235,8 @@ function countAllWorkersOnIsland(island) {
  * `options`:
  *   source  'start' (default) | 'bridge' — which R7 rule applies
  *   islands for source 'bridge', the two island ids the new bridge connects
+ *   note    optional sentence explaining where these workers came from, shown in
+ *           the panel. Used for R12's overflow, which is otherwise a surprise.
  */
 export function startRecruitMode(count, onComplete, options = {}) {
   if (!gameState) return;
@@ -913,6 +1249,7 @@ export function startRecruitMode(count, onComplete, options = {}) {
     placed: 0,
     source: options.source === 'bridge' ? 'bridge' : 'start',
     bridgeIslands: Array.isArray(options.islands) ? options.islands.slice() : [],
+    note: options.note || null,
     onComplete: typeof onComplete === 'function' ? onComplete : null,
     legalIslands: [],
   };
@@ -1025,6 +1362,11 @@ function handleRecruitClick(islandId) {
   // R7 — the legal set is fixed by how the worker was earned, not by where the
   // player already has workers.
   if (!recruitMode.legalIslands.includes(islandId)) {
+    logEvent('ui', `Recruit refused on ${islandId} (source: ${recruitMode.source})`, {
+      islandId,
+      source: recruitMode.source,
+      legalIslands: recruitMode.legalIslands,
+    });
     if (recruitMode.source === 'bridge') {
       alert(`This worker came from a water reward on the bridge you just built, so it must go `
         + `on ${recruitMode.bridgeIslands.join(' or ')} — the two islands that bridge connects.`);
@@ -1050,6 +1392,15 @@ function handleRecruitClick(islandId) {
   island.workers[player.id] = (island.workers[player.id] || 0) + 1;
   player.workersInPersonalSupply -= 1;
   recruitMode.placed += 1;
+
+  // R7 — where a recruited worker may go depends on how it was earned, so the
+  // source is logged next to the island it landed on.
+  logAction('recruit', {
+    islandId,
+    source: recruitMode.source,
+    placed: recruitMode.placed,
+    of: recruitMode.count,
+  }, player);
 
   const done = recruitMode.placed >= recruitMode.count
     || player.workersInPersonalSupply <= 0
@@ -1084,6 +1435,7 @@ function storeRecruitData() {
         requested: recruitMode.requested,
         placed: recruitMode.placed,
         source: recruitMode.source,
+        note: recruitMode.note,
         legalIslands: recruitMode.legalIslands,
       })
     : '{}';
@@ -1121,134 +1473,6 @@ function startMove3Mode(bonusFlag = null) {
   currentActionMode = 'move3';
   actionModeData = {};
   refreshMove3Mode();
-}
-
-/**
- * Does `playerId` own at least one bridge on this connection?
- *
- * B10 lets up to 3 bridges share a connection, and §5.3 says a mover uses their
- * OWN bridge where they have one — so the question is never "who owns the
- * bridge here", it is "do I have one here". Getting this wrong on a doubled
- * connection would quote a toll the engine does not charge.
- */
-function playerOwnsBridgeOn(gameState, connectionId, playerId) {
-  return gameState.bridges.some(b => b.connectionId === connectionId && b.ownerId === playerId);
-}
-
-/** The first bridge on a connection NOT owned by `playerId`, or null. */
-function findOpponentBridgeOn(gameState, connectionId, playerId) {
-  return gameState.bridges.find(b => b.connectionId === connectionId && b.ownerId !== playerId)
-    || null;
-}
-
-/**
- * Adjacency over the mover's OWN bridges only: islandId -> [neighbourId, ...].
- * This is the graph a single free movement travels through.
- */
-function ownBridgeAdjacency(gameState, playerId) {
-  const adjacency = {};
-
-  for (const conn of gameState.board.connections) {
-    if (!playerOwnsBridgeOn(gameState, conn.id, playerId)) continue;
-    if (!adjacency[conn.from]) adjacency[conn.from] = [];
-    if (!adjacency[conn.to]) adjacency[conn.to] = [];
-    adjacency[conn.from].push(conn.to);
-    adjacency[conn.to].push(conn.from);
-  }
-
-  return adjacency;
-}
-
-/**
- * Where ONE movement from `sourceIslandId` may legally end (R3, §5.3).
- *
- * This replaced a Dijkstra, and the reason matters. Under the old model a
- * movement was any cheapest path through the whole bridge network, tolls
- * summed — so the UI happily offered a 3-coin, four-bridge journey as a single
- * move. That is not the rule. A movement is now exactly one of two shapes:
- *
- *   (a) a run through the mover's OWN connected bridge network, any length,
- *       costing NOTHING. The whole own-bridge component containing the source
- *       is one movement away.
- *   (b) a single hop across ONE bridge owned by SOMEONE ELSE, costing 1 coin
- *       paid to that bridge's owner. The path is exactly [source, neighbour] —
- *       you arrive on the far island and the movement is over.
- *
- * Nothing else is reachable in one movement. A journey own-run → rival bridge →
- * own-run is three movements and uses the whole Move 3 action.
- *
- * Free beats paid: if a neighbour is in the own-bridge component it is offered
- * at cost 0 even when a rival bridge also spans that connection, because the
- * mover would simply walk their own bridge (§5.3, and B10's parallel bridges).
- *
- * Returns { islandId: { path, cost, tollTo } }, tollTo being the player id the
- * coin goes to (null when free). This is what the engine's move3() will accept,
- * so the preview, the toll quote and the queue panel cannot drift from it.
- */
-function findMovementDestinations(gameState, playerId, sourceIslandId) {
-  const destinations = {};
-
-  // (a) --- the mover's own-bridge connected component, cost 0 ---------------
-  const adjacency = ownBridgeAdjacency(gameState, playerId);
-  const prev = {};
-  const seen = {};
-  const queue = [sourceIslandId];
-  seen[sourceIslandId] = true;
-
-  while (queue.length > 0) {
-    const current = queue.shift();
-    for (const next of (adjacency[current] || [])) {
-      if (seen[next]) continue;
-      seen[next] = true;
-      prev[next] = current;
-      queue.push(next);
-    }
-  }
-
-  for (const id in seen) {
-    if (id === sourceIslandId) continue;
-    const path = reconstructPath(prev, sourceIslandId, id);
-    if (!path) continue;
-    destinations[id] = { path, cost: 0, tollTo: null };
-  }
-
-  // (b) --- exactly one opponent bridge away from the SOURCE, cost 1 ---------
-  // Deliberately from the source only, not from anywhere in the component: a
-  // rival crossing that starts elsewhere in your network is a second movement.
-  for (const conn of gameState.board.connections) {
-    let neighbour = null;
-    if (conn.from === sourceIslandId) neighbour = conn.to;
-    else if (conn.to === sourceIslandId) neighbour = conn.from;
-    if (neighbour === null) continue;
-
-    // Already free through our own network — never quote a toll for it
-    if (destinations[neighbour]) continue;
-    if (playerOwnsBridgeOn(gameState, conn.id, playerId)) continue;
-
-    const opponentBridge = findOpponentBridgeOn(gameState, conn.id, playerId);
-    if (!opponentBridge) continue;   // no bridge here at all: not reachable
-
-    destinations[neighbour] = {
-      path: [sourceIslandId, neighbour],
-      cost: 1,
-      tollTo: opponentBridge.ownerId,
-    };
-  }
-
-  return destinations;
-}
-
-function reconstructPath(prev, sourceIslandId, destIslandId) {
-  const path = [destIslandId];
-  let current = destIslandId;
-
-  while (current !== sourceIslandId) {
-    current = prev[current];
-    if (current === undefined) return null;
-    path.unshift(current);
-  }
-
-  return path;
 }
 
 function refreshMove3Mode() {
@@ -1348,6 +1572,12 @@ function handleMove3IslandClick(islandId) {
   const destination = move3Mode.destinations[islandId];
   if (!destination) {
     const blocked = move3Mode.blocked[islandId];
+    logEvent('ui', `Move 3 refused: ${move3Mode.sourceIslandId} → ${islandId}`, {
+      from: move3Mode.sourceIslandId,
+      to: islandId,
+      blocked: blocked || null,
+      reachable: Object.keys(move3Mode.destinations),
+    });
     if (blocked && blocked.reason === 'full') {
       alert(`${islandId} is full (cap ${blocked.cap}, counting every player's workers). `
         + 'A worker may pass through a full island but may not stop on one.');
@@ -1384,14 +1614,27 @@ function applyMove3Movement(destination) {
     pushUndoSnapshot();
     move3(gameState, [{ path: destination.path.slice() }]);
   } catch (e) {
+    logEvent('error', `move3 refused: ${e.message}`, {
+      path: destination.path,
+      cost: destination.cost,
+    });
     console.error('[applyMove3Movement] move3 failed:', e.message);
-    undoStack.pop();
+    discardUndoSnapshot();
     isProcessing = false;
     alert(e.message);
     refreshMove3Mode();
     return;
   }
   isProcessing = false;
+
+  // One movement per engine call (R3), so one log line per movement — which is
+  // what makes a three-leg journey readable after the fact.
+  logAction('move3', {
+    movements: [{ path: destination.path.slice() }],
+    cost: destination.cost || 0,
+    tollTo: destination.tollOwner || null,
+    movementNumber: move3Mode.used + 1,
+  });
 
   // move3() sets mainActionDone on every call. For a Move 3 bought with a Lucky
   // Fish (B8) the turn's own main action has to survive all three movements.
@@ -1455,6 +1698,12 @@ function storeMove3Data() {
 
 function completeActionMode() {
   if (!currentActionMode) return;
+
+  // Kept for the error log below: both are cleared on the way out, including in
+  // the catch, so by the time anything goes wrong they no longer say what was
+  // being attempted.
+  const attemptedMode = currentActionMode;
+  const attemptedModeData = { ...actionModeData };
 
   isProcessing = true;
 
@@ -1558,17 +1807,26 @@ function completeActionMode() {
       currentActionMode = null;
       actionModeData = {};
 
-      // R7/R8 — a medium island's pagoda tile can award "recruit 2 workers",
-      // which the engine records as pendingStartIslandRecruit. Placed below,
-      // once isProcessing has been cleared.
+      // R7/R8/R12 — a medium island's pagoda tile can award "recruit 2 workers".
+      // The engine seats as many as the island has room for and records the rest
+      // as pendingStartIslandRecruit; that remainder is placed below, once
+      // isProcessing has been cleared. Usually there is nothing to do here.
       recruitAfter = true;
     }
 
     updateGameDisplay(gameState);
   } catch (e) {
+    // The engine refused an action the UI had already offered, which is the
+    // single most damning thing a report can contain: the mode and its data say
+    // exactly what was being attempted when the two disagreed.
+    logEvent('error', `Action failed in ${attemptedMode} mode: ${e.message}`, {
+      mode: attemptedMode,
+      actionModeData: { ...attemptedModeData },
+      stack: e.stack ? String(e.stack) : null,
+    });
     console.error('[completeActionMode] Caught error:', e.message, e.stack);
     alert(e.message);
-    undoStack.pop();
+    discardUndoSnapshot();
 
     // Clear action mode even on error
     setActionModeInfo(null);
@@ -1588,15 +1846,32 @@ function completeActionMode() {
     showFestivalScoreModal(festivalResult, () => updateGameDisplay(gameState));
   }
 
-  if (recruitAfter) applyPendingRecruits();
+  if (recruitAfter) {
+    // R12 — the only recruit prompt a player does not expect. They built a floor
+    // on an island whose reward is workers, watched some (or none) of them land
+    // there, and are now being asked about the rest. Say why before they click.
+    // Phrased to be exact whether ONE worker or BOTH overflowed: the engine fills
+    // the island up to the cap, so any overflow at all means it is now full.
+    const startNote = attemptedMode === 'pagoda' && attemptedModeData.selectedIslandId
+      ? `${getIslandName(attemptedModeData.selectedIslandId)} is now at its worker cap, so `
+        + 'these reward workers go on a start island instead.'
+      : null;
+    applyPendingRecruits(undefined, { startNote });
+  }
 }
 
 function onUndo() {
   if (undoStack.length === 0) {
+    logEvent('ui', 'Undo pressed with an empty undo stack', null);
     return;
   }
 
+  // Logged while the pre-undo state is still live, so the log reads as the
+  // sequence the player actually saw: action, then the undo that removed it.
+  logAction('undo', { undoStackDepthBefore: undoStack.length });
+
   gameState = undoStack.pop();
+  setUndoAvailable(undoStack.length > 0);
 
   // Any half-built selection refers to the state we just discarded
   currentActionMode = null;
@@ -1615,13 +1890,40 @@ function pushUndoSnapshot() {
   try {
     const snapshot = JSON.parse(JSON.stringify(gameState));
     undoStack.push(snapshot);
+    setUndoAvailable(true);
   } catch (e) {
     console.error('Error creating undo snapshot:', e.message);
     throw e;
   }
 }
 
+/**
+ * Drop the snapshot taken for an action that then failed — the engine refused
+ * it, so there is nothing to take back and the snapshot would otherwise let the
+ * player "undo" a move they never made.
+ */
+function discardUndoSnapshot() {
+  undoStack.pop();
+  setUndoAvailable(undoStack.length > 0);
+}
+
+/** The commit point: past this, the turn just played can no longer be undone. */
+function clearUndoStack() {
+  undoStack = [];
+  setUndoAvailable(false);
+}
+
 function showEndScreen() {
+  // The last line of the log, and the one that says whether the game reached a
+  // legitimate end (§8) or simply stopped.
+  logAction('gameOver', {
+    reason: gameState ? (gameState.gameOverReason ?? null) : null,
+    turnCount: gameState ? gameState.turnCount : null,
+    scores: gameState
+      ? gameState.players.map(p => ({ id: p.id, name: p.name, score: p.score }))
+      : null,
+  });
+
   const app = document.getElementById('app');
   renderEndScreen(app, gameState, onGameRestart);
 }
@@ -1629,7 +1931,7 @@ function showEndScreen() {
 function onGameRestart() {
   // Clear state and show setup screen
   gameState = null;
-  undoStack = [];
+  clearUndoStack();
   const app = document.getElementById('app');
   renderSetupScreen(app, onGameStart);
 }

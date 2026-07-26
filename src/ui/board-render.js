@@ -6,7 +6,14 @@
 import { getIsland, getWaterBonus, getIslandName } from '../engine/boards.js';
 import { getWaterRewardTile, getTileSizeForBoard } from '../engine/water-bonuses.js';
 import { describeProgress } from '../engine/goal-conditions.js';
-import { CROW, LUCKY_FISH_COSTS, ISLAND_SIZES, RULEBOOK_URL } from '../engine/rules.js';
+import {
+  CROW,
+  LUCKY_FISH_COSTS,
+  ISLAND_SIZES,
+  MAX_BRIDGES_PER_CONNECTION,
+  RULEBOOK_URL,
+} from '../engine/rules.js';
+import { getMove3BlockReason } from '../engine/movement.js';
 
 /** Islands occupy 3×3 grid cells, anchored at their (x, y). */
 const ISLAND_GRID_SIZE = 3;
@@ -111,23 +118,69 @@ export function updateGameDisplay(gameState, container = null) {
   renderRightPanel(gameState, container.querySelector('#rightPanel'), container._onPlayerAction);
 }
 
+// Whether the Undo button has anything left to undo. The undo stack lives in
+// main.js and is emptied at the end of every turn (End Turn is the commit
+// point), so this is false at the start of a turn and the button says so
+// rather than silently doing nothing.
+let undoAvailable = false;
+
+export function setUndoAvailable(available) {
+  undoAvailable = !!available;
+}
+
 export function getActionModeInfo() {
   const modeInfo = document.getElementById('actionModeInfo');
   return modeInfo ? modeInfo.dataset.actionMode : null;
 }
 
+/**
+ * Modes the banner carries its own Cancel for: they are the ones with a partial
+ * selection and no controls of their own.
+ *
+ * Everything else already has an exit — Move 3 and Recruit have panel buttons,
+ * the four side-action panels have a Cancel of their own, and `bridgeMovement`
+ * comes AFTER the bridge is built, so leaving it is Undo's job, not Cancel's.
+ */
+const CANCELLABLE_ACTION_MODES = new Set(['bridge', 'pagoda', 'festival']);
+
 export function setActionModeInfo(actionMode, message) {
   const modeInfo = document.getElementById('actionModeInfo');
   if (!modeInfo) return;
 
-  if (actionMode) {
-    modeInfo.dataset.actionMode = actionMode;
-    modeInfo.textContent = message || `Select target for ${actionMode}...`;
-    modeInfo.style.display = 'block';
-  } else {
+  if (!actionMode) {
     modeInfo.dataset.actionMode = '';
+    modeInfo.textContent = '';
     modeInfo.style.display = 'none';
+    return;
   }
+
+  modeInfo.dataset.actionMode = actionMode;
+  modeInfo.style.display = 'block';
+  modeInfo.replaceChildren();
+
+  // The prompt goes in its own span so the Cancel button's label is not part of
+  // the banner text a bug report reads back.
+  const text = document.createElement('span');
+  text.className = 'ff-action-mode-text';
+  text.textContent = message || `Select target for ${actionMode}...`;
+  modeInfo.appendChild(text);
+
+  if (!CANCELLABLE_ACTION_MODES.has(actionMode)) return;
+
+  // A half-made action used to be a trap: every click on another action button
+  // was swallowed by the open mode, so a player who picked a target they could
+  // not pay for had no way back to the action list. Undo only helps once an
+  // action has LANDED — this is the way out before that.
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'ff-action-mode-cancel';
+  cancel.textContent = 'Cancel';
+  cancel.title = 'Cancel this action and choose another';
+  cancel.addEventListener('click', () => {
+    const app = document.getElementById('app');
+    if (app && app._onPlayerAction) app._onPlayerAction({ type: 'cancelMode' });
+  });
+  modeInfo.appendChild(cancel);
 }
 
 /**
@@ -178,22 +231,21 @@ export function nextLuckyFishForPlayer(player) {
 }
 
 /**
- * B2 (§5.4 req. 2): distinct island pairs touching this island that carry a
- * bridge, counting every owner — i.e. how many neighbours it is bridged to.
+ * B2 (§5.4 req. 2): bridge PIECES touching this island, counting every owner.
  *
- * Dean, 25 July 2026: connections, not bridge pieces and not segments. A
- * 4-segment bridge counts once, and a second or third bridge stacked on the same
- * pair (B10 allows 3) adds nothing. Mirrors countConnectionsOnIsland() in
+ * Dean, 26 July 2026: unique bridges, and bridge length is not relevant. A
+ * 4-segment bridge counts once; a second or third bridge stacked on the same
+ * pair (B10 allows 3) counts again each time. Mirrors countBridgesOnIsland() in
  * game.js, which is the authority.
  */
-export function countConnectionsOnIsland(gameState, islandId) {
-  const connections = new Set();
+export function countBridgesOnIsland(gameState, islandId) {
+  let count = 0;
   for (const bridge of gameState.bridges) {
     const conn = gameState.board.connections.find(c => c.id === bridge.connectionId);
     if (!conn) continue;
-    if (conn.from === islandId || conn.to === islandId) connections.add(conn.id);
+    if (conn.from === islandId || conn.to === islandId) count++;
   }
-  return connections.size;
+  return count;
 }
 
 /**
@@ -271,15 +323,14 @@ export function getFestivalBlockReason(gameState, islandId, playerId) {
       + `and this ${sizeLabel} island needs ${minHeight}.`;
   }
 
-  // Req. 2 — distinct bridged CONNECTIONS must be >= the pagoda's height. A
-  // second bridge on a pair this island is already linked to does not count, so
-  // the message names neighbours rather than bridges to avoid sending the player
-  // off to double up a connection that will not help.
-  const bridgeCount = countConnectionsOnIsland(gameState, islandId);
+  // Req. 2 — BRIDGES touching the island must be >= the pagoda's height. Every
+  // bridge counts once whatever its length, and a second bridge on a pair this
+  // island already reaches counts as another one.
+  const bridgeCount = countBridgesOnIsland(gameState, islandId);
   if (bridgeCount < height) {
-    return `The pagoda on ${name} is ${height} floor${height === 1 ? '' : 's'} but it is bridged to `
-      + `only ${bridgeCount} neighbouring island${bridgeCount === 1 ? '' : 's'} — you need at least `
-      + `${height}, each a different island.`;
+    return `The pagoda on ${name} is ${height} floor${height === 1 ? '' : 's'} but only `
+      + `${bridgeCount} bridge${bridgeCount === 1 ? '' : 's'} touch${bridgeCount === 1 ? 'es' : ''} it `
+      + `— you need at least ${height}.`;
   }
 
   // Req. 3 — one of your own workers must be standing there
@@ -327,6 +378,118 @@ function countFestivalPieces(gameState, islandId) {
 }
 
 /**
+ * Every player who could call a festival on this island RIGHT NOW — all four
+ * §5.4 requirements met — as player objects. Empty when the island cannot host
+ * one at all (start island, already festivalled, pagoda too short, too few
+ * bridges) or when nobody standing there holds the majority.
+ *
+ * Deliberately says nothing about whose turn it is or whether their main action
+ * is spent: this is a fact about the island. The board's festival-ready glow and
+ * the island hover report are both driven from here, so a lit island and its
+ * tooltip can never disagree about who may call.
+ */
+export function getFestivalCallers(gameState, islandId) {
+  if (!gameState.islands[islandId]) return [];
+  return gameState.players.filter(
+    player => getFestivalBlockReason(gameState, islandId, player.id) === null
+  );
+}
+
+/** "Alice", "Alice or Bob", "Alice, Bob or Carol". */
+function joinNames(names) {
+  if (names.length <= 1) return names[0] || '';
+  return `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}`;
+}
+
+/**
+ * The state of the festival on one island, as a few lines for a hover.
+ *
+ * Deliberately NOT written from one player's point of view — the question the
+ * map has to answer is "what is happening on this island", so it names whoever
+ * may call the festival rather than only telling the player on turn about
+ * themselves. Turn state is left out for the same reason: an island is ready or
+ * it is not, regardless of whose turn it is or whether their action is spent.
+ *
+ * The §5.4 requirements split cleanly in two, and the report follows the split:
+ * height and bridges are facts about the ISLAND (so a failure there is one
+ * sentence for everybody), while worker-present and majority are facts about a
+ * PLAYER (so those are answered by naming the players who pass them).
+ */
+export function getFestivalReport(gameState, islandId) {
+  const island = gameState.islands[islandId];
+  if (!island) return '';
+
+  const name = getIslandName(islandId);
+
+  if (island.isStarter) {
+    return `${name} — start island\n`
+      + 'Start islands have no pagoda spot, so a festival can never be held here.';
+  }
+
+  const size = island.tile ? island.tile.size : null;
+  const spec = size ? ISLAND_SIZES[size] : null;
+  const sizeLabel = size ? size.charAt(0).toUpperCase() + size.slice(1) : 'Island';
+  const header = `${name} — ${sizeLabel} island`;
+
+  // Q12, 25 July 2026 — one festival per island, and the Sōrin is the record of it
+  if (island.pagoda && island.pagoda.sorinCapped) {
+    return `${header}\nFestival complete.\n`
+      + 'Its pagoda is sealed with a Sōrin — no further festivals, and no further floors.';
+  }
+
+  const height = island.pagoda ? island.pagoda.floors.length : 0;
+  const minHeight = spec ? spec.minFestivalHeight : 1;
+  const bridges = countBridgesOnIsland(gameState, islandId);
+
+  // The two numbers every requirement below is argued from, said once. Bridges
+  // are measured against the pagoda's CURRENT height, not the tile minimum —
+  // building higher raises the bar, which is the part players misread. With no
+  // pagoda at all that bar is zero, so the clause is dropped rather than
+  // printing a meaningless "needs 0".
+  const facts = `Pagoda ${height} floor${height === 1 ? '' : 's'}, needs ${minHeight} · `
+    + `${bridges} bridge${bridges === 1 ? '' : 's'} touching`
+    + (height > 0 ? `, needs ${height}` : '');
+
+  if (height < minHeight) {
+    const short = minHeight - height;
+    return `${header}\n${facts}\n`
+      + `No festival yet — the pagoda needs ${short} more floor${short === 1 ? '' : 's'}.`;
+  }
+
+  if (bridges < height) {
+    const short = height - bridges;
+    return `${header}\n${facts}\n`
+      + `No festival yet — not enough bridges: a ${height}-floor pagoda needs ${height} bridges `
+      + `touching the island, and ${short} ${short === 1 ? 'is' : 'are'} missing. `
+      + 'Length does not matter, and a second bridge alongside an existing one counts.';
+  }
+
+  // The island is ready. Who is standing on it with the majority (ties count)?
+  const eligible = getFestivalCallers(gameState, islandId).map(player => player.name);
+
+  if (eligible.length > 0) {
+    return `${header}\n${facts}\n`
+      + `Festival ready — ${joinNames(eligible)} may call a festival here.`;
+  }
+
+  // Ready on paper, but nobody qualifies to call it: the leaders on pieces are
+  // not standing here (a worker is itself a piece, so anyone present who held
+  // the majority would have passed above).
+  const pieces = countFestivalPieces(gameState, islandId);
+  let best = 0;
+  for (const pid in pieces) best = Math.max(best, pieces[pid]);
+  const leaders = gameState.players
+    .filter(player => (pieces[player.id] || 0) === best && best > 0)
+    .map(player => player.name);
+
+  return `${header}\n${facts}\n`
+    + (leaders.length
+      ? `No festival yet — ${joinNames(leaders)} lead${leaders.length === 1 ? 's' : ''} on pieces `
+        + `(${best}) but ${leaders.length === 1 ? 'has' : 'have'} no worker here, and the caller must be present.`
+      : 'No festival yet — nobody has a worker here, and the caller must be present.');
+}
+
+/**
  * Why no island can host a festival for this player right now, or null if at
  * least one can. This is the per-island half of the festival check only — it
  * deliberately knows nothing about whether the turn's main action is spent, so
@@ -336,7 +499,7 @@ function countFestivalPieces(gameState, islandId) {
  * island qualifies. When exactly one island is close, name its blocker;
  * otherwise summarise and let the island click give the detail.
  */
-function getFestivalIslandReason(gameState, playerId) {
+export function getFestivalIslandReason(gameState, playerId) {
   const candidates = gameState.board.islands
     .map(def => def.id)
     .filter(id => !gameState.islands[id].isStarter
@@ -358,7 +521,7 @@ function getFestivalIslandReason(gameState, playerId) {
  * preconditions (is there a legal festival island, etc.) come in a later phase.
  * Returns a reason string when unavailable, or null when the action is allowed.
  */
-function getActionUnavailableReason(gameState, actionId) {
+export function getActionUnavailableReason(gameState, actionId) {
   const currentPlayer = gameState.players[gameState.currentPlayerIndex];
   const turnState = gameState.turnState || {};
   const mainActionDone = !!turnState.mainActionDone;
@@ -384,11 +547,19 @@ function getActionUnavailableReason(gameState, actionId) {
   }
 
   switch (actionId) {
-    case 'bridge':
+    case 'bridge': {
       if (!(currentPlayer.bridgeTokensRemaining > 0)) {
         return 'No bridge tokens remaining';
       }
+      // Like the pagoda and the festival, a bridge is a per-route action, so
+      // the button is only alive while SOME route is legal and affordable.
+      // Without this the button stayed lit on 0 coins: the player entered
+      // bridge mode, picked an island, and was told at the last click that they
+      // could not pay — having already been shown a board full of markers.
+      const reason = getBridgeBlockReason(gameState, currentPlayer.id);
+      if (reason) return reason;
       break;
+    }
 
     case 'pagoda': {
       if (!(currentPlayer.pagodaFloorsRemaining > 0)) {
@@ -402,6 +573,15 @@ function getActionUnavailableReason(gameState, actionId) {
       if (!buildable) {
         return 'No island where you can build — you need a worker off the start islands';
       }
+      break;
+    }
+
+    case 'move3': {
+      // A Move 3 with nowhere to go still costs the turn's main action, so the
+      // button is dead until one worker can actually cross something — which on
+      // turn one, with no bridges built anywhere, is never.
+      const reason = getMove3BlockReason(gameState, currentPlayer.id);
+      if (reason) return reason;
       break;
     }
 
@@ -606,6 +786,15 @@ function renderTurnControls(gameState, container, onPlayerAction) {
     ? `Waiting for ${currentPlayer.name} (AI) to finish their turn`
     : 'Finish your turn and pass to the next player';
 
+  // Undo only ever reaches back to the start of the CURRENT turn — End Turn
+  // commits. With nothing taken back yet this turn there is nothing to undo.
+  const undoDisabled = !currentPlayer.isHuman || !undoAvailable;
+  const undoTitle = !currentPlayer.isHuman
+    ? 'Undo is only available on your own turn'
+    : (undoAvailable
+      ? 'Undo the last action (this turn only — End Turn commits)'
+      : 'Nothing to undo — Undo only goes back to the start of your turn');
+
   container.innerHTML = `
     <span class="ff-turn-controls-hint">${endTurnHint}</span>
     <a class="ff-rulebook-link" href="${RULEBOOK_URL}" target="_blank" rel="noopener"
@@ -614,9 +803,10 @@ function renderTurnControls(gameState, container, onPlayerAction) {
     </a>
     <div class="ff-turn-controls-buttons">
       <button
-        class="ff-undo-button"
+        class="ff-undo-button ${undoDisabled ? 'disabled' : ''}"
         onclick="document.getElementById('undoBtn').click()"
-        title="Undo the last action"
+        title="${undoTitle}"
+        ${undoDisabled ? 'disabled' : ''}
       >
         Undo
       </button>
@@ -1221,7 +1411,7 @@ function renderRecruitPanel(gameState, container, onPlayerAction) {
       </div>
 
       <div class="ff-action-panel-note">
-        ${where}
+        ${data.note ? `${data.note} ` : ''}${where}
         Islands at their worker cap (all players counted) are not offered.
         ${shortfall ? `<em>Your supply only covers ${count} of the ${data.requested} workers.</em>` : ''}
       </div>
@@ -1483,12 +1673,20 @@ function rewardArtFor(reward) {
   }
 }
 
-/** "4 coins" / "recruit 2 workers" / "draw a private goal" — for the tooltip. */
+/**
+ * "4 coins" / "recruit 2 workers" / "draw a private goal" — for the tooltip.
+ *
+ * The recruit says WHERE, because R12 made the destination conditional: the
+ * workers land here while there is room under the island's cap, and any that do
+ * not fit go to a start island instead. A player deciding whether to spend the
+ * floor needs that before they commit it, not after.
+ */
 function describeReward(reward) {
   if (!reward) return 'no reward';
   switch (reward.type) {
     case 'coins':       return `${reward.amount} coin${reward.amount === 1 ? '' : 's'}`;
-    case 'recruit':     return `recruit ${reward.amount} worker${reward.amount === 1 ? '' : 's'}`;
+    case 'recruit':     return `recruit ${reward.amount} worker${reward.amount === 1 ? '' : 's'}`
+                          + ' (onto this island while it has room; any that do not fit go on a start island)';
     case 'privateGoal': return `draw ${reward.amount} private goal card${reward.amount === 1 ? '' : 's'}`;
     default:            return reward.type;
   }
@@ -1673,11 +1871,10 @@ function renderIslandInfoHtml(gameState, island, sizePx) {
 
   // Workers, wrapped to fill the plaza.
   //
-  // An island can legitimately hold MORE than its cap: a `recruit` pagoda
-  // reward puts its workers on the island whether there is room or not (see
-  // awardPagodaTileReward in game.js), and nothing evicts them. So the crowd
-  // has no fixed upper bound, and the meeples shrink to keep every one of them
-  // on the island rather than quietly clipping the ones that do not fit.
+  // Since R12 nothing can seat a worker past an island's cap, so the crowd is
+  // bounded by the largest cap on the board. The meeples still shrink by
+  // headcount rather than assuming a size, so a bigger cap — or a bug that does
+  // overfill an island — shows every worker instead of quietly clipping some.
   const workerArray = [];
   for (const playerId in island.workers) {
     const count = island.workers[playerId] || 0;
@@ -1709,14 +1906,13 @@ function renderIslandInfoHtml(gameState, island, sizePx) {
   if (workerArray.length > 0) {
     const full = cap !== null && workerArray.length >= cap;
     const over = cap !== null && workerArray.length > cap;
-    // Over-cap is a legal position, not a glitch — a `recruit` pagoda reward
-    // seats its workers whether or not there is room. Say so, or the number
-    // reads as a bug.
+    // Over-cap should now be UNREACHABLE (R12 removed the one effect that could
+    // overfill an island), so if it ever shows, say plainly that it is wrong
+    // rather than explaining it away as the old pagoda reward did.
     const occupancyNote = cap
       ? (over
-        ? `${workerArray.length} workers on an island with ${cap} spaces — legal: `
-          + 'a pagoda reward seats its workers whether or not there is room, and '
-          + 'they stay until they walk off'
+        ? `${workerArray.length} workers on an island with only ${cap} spaces — `
+          + 'this should not be possible; please report it'
         : `${workerArray.length} of ${cap} worker spaces used (all players)`)
       : `${workerArray.length} workers — start islands have no limit`;
     html += `
@@ -1908,9 +2104,18 @@ function renderBoardSimple(gameState, svgContainer) {
   } else if (currentActionMode === 'bridge') {
     // Bridge mode: waiting for source island — the islands you stand on. Mint,
     // because this is a "start from one of yours" pick, not a placement.
+    //
+    // Standing there is not the same as being able to build from there: an
+    // island whose every route out is priced beyond you (or already carries its
+    // three bridges) is marked illegal instead, the way pagoda and festival mark
+    // theirs. It stays clickable and says why — but it no longer looks like a
+    // live choice that then refuses at the next click.
     for (const islandDef of board.islands) {
       const workerCount = gameState.islands[islandDef.id].workers[currentPlayer.id] || 0;
-      if (workerCount > 0) {
+      if (workerCount === 0) continue;
+      if (getBridgeIslandReason(gameState, islandDef.id, currentPlayer.id)) {
+        illegalIslands.add(islandDef.id);
+      } else {
         selectableIslands.add(islandDef.id);
         islandsWithWorkers.add(islandDef.id);
       }
@@ -1976,6 +2181,10 @@ function renderBoardSimple(gameState, svgContainer) {
     const sizePx = ISLAND_GRID_SIZE * cellSizePixels;
 
     let islandClass = '';
+    // Barred or shoved into the background by the action currently being taken.
+    // The festival halo stands down on these: an island the open choice has
+    // just pushed away should not also be the brightest thing on the map.
+    let pushedBack = false;
     if (selectableIslands.has(island.id)) {
       if (islandsWithWorkers.has(island.id)) {
         islandClass = 'ff-island-overlay--has-worker';
@@ -1984,19 +2193,38 @@ function renderBoardSimple(gameState, svgContainer) {
       }
     } else if (illegalIslands.has(island.id)) {
       islandClass = 'ff-island-overlay--illegal';
+      pushedBack = true;
     } else if ((selectableIslands.size > 0 || illegalIslands.size > 0) && sourceIsland !== island.id) {
       // While a choice is open, islands that take no part in it sink into the
       // night — contrast does as much work as the highlight itself.
       islandClass = 'ff-island-overlay--dimmed';
+      pushedBack = true;
     }
     if (sourceIsland === island.id) {
       islandClass += ' ff-island-overlay--source';
     }
 
+    // A festival could be called here right now, by SOMEBODY — not necessarily
+    // by the player on turn, and not necessarily this turn. That makes it an
+    // ambient state rather than a prompt, so it is drawn as a slow outer halo on
+    // a pseudo-element: the action modes paint their own rings on the overlay's
+    // box-shadow, and a festival island that is also a legal target has to be
+    // able to wear both at once.
+    if (!pushedBack && getFestivalCallers(gameState, island.id).length > 0) {
+      islandClass += ' ff-island-overlay--festival-ready';
+    }
+
     const clickable = selectableIslands.has(island.id) || illegalIslands.has(island.id);
 
+    // Hovering the island reports the state of its festival. The plaza and the
+    // meeples standing on it are `pointer-events: none`, so the middle of every
+    // island falls through to this overlay; the chips that DO take the mouse
+    // (name, spec rail, pagoda) keep their own more specific tooltips.
+    const festivalReport = getFestivalReport(gameState, island.id);
+
     html += `
-      <div class="ff-island-overlay ${islandClass}" data-island-id="${island.id}" style="
+      <div class="ff-island-overlay ${islandClass}" data-island-id="${island.id}"
+           title="${festivalReport}" style="
         position: absolute;
         left: ${xPx}px;
         top: ${yPx}px;
@@ -2231,10 +2459,19 @@ function renderBoardSimple(gameState, svgContainer) {
         // A route the player cannot pay for is still shown, so clicking it has
         // to say why rather than do nothing (B4). The engine would refuse it
         // anyway; this just names the shortfall instead of throwing.
+        //
+        // The alert used to be the end of it, which made this the dead end the
+        // Cancel button now exists for. It is also reported: a refusal the
+        // player SAW is invisible in a bug report unless it is written down.
         if (e.currentTarget.dataset.affordable === '0') {
           const route = describeStartingLocation(
             gameState, actionModeData.fromIslandId, startingLocation);
-          alert(`You cannot build this bridge yet.\n\n${route.reason}`);
+          svgContainer._onPlayerAction({
+            type: 'bridgeRouteRefused',
+            fromIslandId: actionModeData.fromIslandId,
+            destination: route.destination,
+            reason: route.reason,
+          });
           return;
         }
 
@@ -2363,12 +2600,17 @@ function getStartingLocations(island) {
  * bridge. Up to 3 may share one, so a second and third lane are offered as
  * long as their own cells are clear. The engine rejects the 4th.
  */
-function describeStartingLocation(gameState, sourceIslandId, startingLocation) {
-  const NOT_A_ROUTE = { legal: false, affordable: false, cost: 0, destination: null, reason: null };
+function describeStartingLocation(gameState, sourceIslandId, startingLocation,
+                                  playerId = gameState.currentPlayerIndex) {
+  const NOT_A_ROUTE = {
+    legal: false, affordable: false, cost: 0, destination: null, reason: null,
+    connectionId: null, hasWorker: false, withinBridgeLimit: false,
+  };
   const sourceIsland = gameState.board.islands.find(i => i.id === sourceIslandId);
   if (!sourceIsland) return NOT_A_ROUTE;
 
-  const currentPlayer = gameState.players[gameState.currentPlayerIndex];
+  const currentPlayer = gameState.players[playerId];
+  if (!currentPlayer) return NOT_A_ROUTE;
   const { x, y, side } = startingLocation;
   const directions = {
     top: { dx: 0, dy: -1 },
@@ -2409,7 +2651,7 @@ function describeStartingLocation(gameState, sourceIslandId, startingLocation) {
   const visited = new Set();
   visited.add(`${currentX},${currentY}`);
   let reachesIsland = false;
-  let foundConnection = false;
+  let foundConnection = null;
   let destination = null;
 
   while (true) {
@@ -2443,10 +2685,10 @@ function describeStartingLocation(gameState, sourceIslandId, startingLocation) {
           destination = island.id;
           // ...and it is only a legal bridge if the board says these two
           // islands are neighbours.
-          foundConnection = gameState.board.connections.some(
+          foundConnection = gameState.board.connections.find(
             c => (c.from === sourceIslandId && c.to === island.id) ||
                  (c.from === island.id && c.to === sourceIslandId)
-          );
+          ) || null;
           break;
         }
       }
@@ -2463,19 +2705,120 @@ function describeStartingLocation(gameState, sourceIslandId, startingLocation) {
 
   if (!foundConnection) return NOT_A_ROUTE;
 
-  // The route exists. Price it (§5.1: 1 bridge token and 1 coin per water
-  // cell) and report a shortfall rather than hiding the route over it.
+  // The route exists. Everything from here is a rule the ENGINE also enforces,
+  // in buildBridge()'s own order — a marker offered here that buildBridge()
+  // then throws on is the whole "I clicked it and got an error" complaint, so
+  // each check names its shortfall instead of leaving the route looking free.
   const cost = pathCells.length;
+
+  // §5.1 — a bridge must start or end on an island where you have a worker.
+  const hasWorker = (gameState.islands[sourceIslandId]?.workers[playerId] || 0) > 0
+    || (gameState.islands[destination]?.workers[playerId] || 0) > 0;
+
+  // B10 (§5.1) — at most three bridges may share one island pair, whatever the
+  // geometry leaves free.
+  const bridgesHere = gameState.bridges
+    .filter(b => b.connectionId === foundConnection.id).length;
+  const withinBridgeLimit = bridgesHere < MAX_BRIDGES_PER_CONNECTION;
+
   let reason = null;
-  if (currentPlayer.bridgeTokensRemaining < cost) {
+  if (!hasWorker) {
+    reason = `You have no worker on ${getIslandName(sourceIslandId)} or `
+      + `${getIslandName(destination)} — a bridge must start or end where you stand.`;
+  } else if (!withinBridgeLimit) {
+    reason = `${getIslandName(sourceIslandId)} and ${getIslandName(destination)} already carry `
+      + `the maximum of ${MAX_BRIDGES_PER_CONNECTION} bridges between them.`;
+  } else if (currentPlayer.bridgeTokensRemaining < cost) {
     reason = `${getIslandName(destination)} is ${cost} water space${cost === 1 ? '' : 's'} away — `
-      + `that needs ${cost} bridge tokens and you have ${currentPlayer.bridgeTokensRemaining}.`;
+      + `that needs ${cost} bridge token${cost === 1 ? '' : 's'} and you have `
+      + `${currentPlayer.bridgeTokensRemaining}.`;
   } else if (currentPlayer.coins < cost) {
     reason = `${getIslandName(destination)} is ${cost} water space${cost === 1 ? '' : 's'} away — `
-      + `that costs ${cost} coins and you have ${currentPlayer.coins}.`;
+      + `that costs ${cost} coin${cost === 1 ? '' : 's'} and you have ${currentPlayer.coins}.`;
   }
 
-  return { legal: true, affordable: reason === null, cost, destination, reason };
+  return {
+    legal: true,
+    affordable: reason === null,
+    cost,
+    destination,
+    reason,
+    connectionId: foundConnection.id,
+    hasWorker,
+    withinBridgeLimit,
+  };
+}
+
+/**
+ * Why `playerId` cannot start a bridge from `islandId` right now, as a sentence
+ * they can act on — or null if at least one route off that island can be built
+ * and paid for.
+ *
+ * Built out of exactly the routes the renderer draws markers for, so the check
+ * and the board can never disagree: if this returns null there is a pulsing
+ * marker to click, and if it returns a sentence there is not.
+ */
+export function getBridgeIslandReason(gameState, islandId, playerId) {
+  const island = gameState.board.islands.find(i => i.id === islandId);
+  const name = getIslandName(islandId);
+  if (!island) return `${name} is not an island on this board.`;
+
+  const routes = getStartingLocations(island)
+    .map(loc => describeStartingLocation(gameState, islandId, loc, playerId))
+    .filter(route => route.legal);
+
+  if (routes.some(route => route.affordable)) return null;
+
+  if (routes.length === 0) {
+    return `No bridge can run from ${name} — every straight route to a neighbour is `
+      + 'already occupied by a bridge.';
+  }
+
+  // Every route is blocked for a reason. Name the CHEAPEST one: it is the route
+  // the player is closest to being able to build.
+  return routes.reduce((best, route) => (route.cost < best.cost ? route : best)).reason;
+}
+
+/**
+ * Why this player cannot build ANY bridge right now, or null if at least one
+ * route on the board is legal and affordable for them.
+ *
+ * The per-island half of the bridge check only — like getFestivalIslandReason()
+ * it knows nothing about whether the turn's main action is spent, so the Lucky
+ * Fish panel (which buys an EXTRA main action) can reuse it.
+ */
+export function getBridgeBlockReason(gameState, playerId) {
+  const player = gameState.players[playerId];
+  const routes = [];
+
+  for (const def of gameState.board.islands) {
+    for (const loc of getStartingLocations(def)) {
+      const route = describeStartingLocation(gameState, def.id, loc, playerId);
+      if (!route.legal) continue;
+      if (route.affordable) return null;
+      routes.push(route);
+    }
+  }
+
+  if (routes.length === 0) {
+    return 'No bridge can be built — every straight route between neighbouring islands is '
+      + 'already occupied';
+  }
+
+  const reachable = routes.filter(route => route.hasWorker && route.withinBridgeLimit);
+  if (reachable.length === 0) {
+    return 'No bridge can start or end where you have a worker — move a worker first';
+  }
+
+  // Only price is left, and the number is the whole answer, so quote the
+  // cheapest bridge on the board rather than a vague "you cannot build".
+  const cheapest = reachable.reduce((best, route) => (route.cost < best.cost ? route : best));
+  if (player.bridgeTokensRemaining < cheapest.cost) {
+    return `Not enough bridge tokens — the cheapest bridge you could build needs `
+      + `${cheapest.cost} and you have ${player.bridgeTokensRemaining}`;
+  }
+  return `Not enough coins — the cheapest bridge you could build costs ${cheapest.cost} `
+    + `coin${cheapest.cost === 1 ? '' : 's'} and you have ${player.coins}`;
 }
 
 /**
