@@ -13,9 +13,15 @@ export const BOARD_12 = {
   gridHeight: 14,
   // NOTE: no `sorinCount` here. The Sōrin supply scales with the PLAYER COUNT,
   // not the board (§3.13) -- see SORIN_BY_PLAYER_COUNT in rules.js.
+  //
+  // BAL-8: ONE starter island on the small board, drawn at random each game (see
+  // chooseStarterIslands). The `S1`/`S2` ids are now just labels like any other
+  // -- either can be an ordinary scoring island, and any island can be the
+  // start. Board art should use neutral letters.
+  starterCount: 1,
   islands: [
     // Grid positions (top-left corner of 3×3 block)
-    { id: 'S1', x: 0, y: 0, isStarter: true },
+    { id: 'S1', x: 0, y: 0 },
     { id: 'A', x: 0, y: 5 },
     { id: 'B', x: 1, y: 9 },
     { id: 'C', x: 5, y: 0 },
@@ -26,7 +32,7 @@ export const BOARD_12 = {
     { id: 'H', x: 10, y: 9 },
     { id: 'I', x: 13, y: 2 },
     { id: 'J', x: 14, y: 6 },
-    { id: 'S2', x: 15, y: 11, isStarter: true },
+    { id: 'S2', x: 15, y: 11 },
   ],
   connections: [
     // Define valid bridge connections between islands.
@@ -61,16 +67,27 @@ export const BOARD_12 = {
     { id: 'J-S2', from: 'J', to: 'S2' },
   ],
   waterBonuses: SMALL_MAP_WATER_BONUSES,
-  // B7 -- both boards use the single printed table from §8: 4/6/8/10/12/14+.
-  // On this board only 12 islands exist, so the 14-island row is unreachable.
-  // That is faithful to the printed board and is deliberately left in place.
+  // BAL-20 (Dean, 26 July 2026): REVERTED to the ladder printed on the board.
+  //
+  // BAL-2 raised the floor to 6 and BAL-5 rescaled the rungs, both measured
+  // against the LONGEST SIMPLE PATH. BAL-15 then changed what the number means —
+  // it is now the largest connected GROUP, which is roughly two islands larger
+  // for the same network — and the ladder never moved to match. Re-measured
+  // against the group rule over 1,390 two-player and 885 three-player games, the
+  // printed original turns out to be the better-calibrated table of the two, so
+  // there is nothing to redesign: put it back.
+  //
+  // Share of players reaching at least each rung (2p / 3p):
+  //   4 islands  99% / 96%      9 islands  72% / 47%
+  //   6 islands  94% / 83%     10 islands  50% / 31%
+  //   8 islands  83% / 64%     12 islands  12% /  3%
   chainBonusTable: [
-    [4, 5],   // 4 islands = 5 VP
-    [6, 10],  // 6 islands = 10 VP
-    [8, 15],  // 8 islands = 15 VP
-    [10, 20], // 10 islands = 20 VP
-    [12, 30], // 12 islands = 30 VP
-    [14, 40], // 14 islands = 40 VP (unreachable on the 12-island board)
+    [4, 5],   // 4 islands  = 5 VP
+    [6, 10],  // 6 islands  = 10 VP
+    [8, 15],  // 8 islands  = 15 VP
+    [9, 20],  // 9 islands  = 20 VP
+    [10, 30], // 10 islands = 30 VP
+    [12, 40], // 12 islands = 40 VP (every island on this board)
   ],
 };
 
@@ -81,9 +98,16 @@ export const BOARD_18 = {
   gridHeight: 16, // 0-15
   // NOTE: no `sorinCount` here -- the supply is per player count (§3.13),
   // see SORIN_BY_PLAYER_COUNT in rules.js.
+  //
+  // BAL-8: TWO starter islands on the big board (against one on the small one),
+  // both drawn at random each game. Four-plus players on one starter concentrates
+  // everyone in one place and hands the first player the pick of the whole
+  // neighbourhood -- measured, seat 1 jumped to 43% of wins. Two starters spread
+  // the opening out again.
+  starterCount: 2,
   islands: [
     // Grid positions (top-left corner of 3×3 block)
-    { id: 'S1', x: 0, y: 0, isStarter: true },
+    { id: 'S1', x: 0, y: 0 },
     { id: 'A', x: 1, y: 4 },
     { id: 'B', x: 0, y: 8 },
     { id: 'C', x: 0, y: 12 },
@@ -100,7 +124,7 @@ export const BOARD_18 = {
     { id: 'N', x: 12, y: 13 },
     { id: 'O', x: 18, y: 4 },
     { id: 'P', x: 17, y: 9 },
-    { id: 'S2', x: 18, y: 13, isStarter: true },
+    { id: 'S2', x: 18, y: 13 },
   ],
   connections: [
     // Define valid bridge connections between islands.
@@ -146,14 +170,32 @@ export const BOARD_18 = {
     { id: 'P-S2', from: 'P', to: 'S2' },
   ],
   waterBonuses: LARGE_MAP_WATER_BONUSES,
-  // B7 -- the printed table from §8, identical on both boards.
+  // BAL-20 (Dean, 26 July 2026): REVERTED to the ladder printed on the board,
+  // for the same reason as the 12-island table above — and this map needed it
+  // more. BAL-5 stretched the top rung to 18, meaning a bridge network touching
+  // EVERY island; across 792 four-player games that happened zero times, and the
+  // 16 rung zero times, and the 14 rung once in a hundred. Three of seven rungs
+  // paid nobody.
+  //
+  // The printed original tops out at 14, which lands where a top rung should:
+  // rare, not impossible. Share of 4-player players reaching at least each rung:
+  //   4 islands  96%     10 islands  24%
+  //   6 islands  75%     12 islands   8%
+  //   8 islands  48%     14 islands   1%
+  //
+  // Note the top rung reads "14" and not "14 or more" — getChainBonus() takes the
+  // HIGHEST threshold the group reaches, so a group of 15 or 18 scores the 14-rung
+  // 40 VP anyway. The "+" on the printed board is descriptive, not a seventh rung.
+  //
+  // NOT yet validated at 5 or 6 players, who share this board and will make
+  // smaller groups again — see balance-changes.md.
   chainBonusTable: [
-    [4, 5],    // 4 islands = 5 VP
-    [6, 10],   // 6 islands = 10 VP
-    [8, 15],   // 8 islands = 15 VP
+    [4, 5],    // 4 islands  = 5 VP
+    [6, 10],   // 6 islands  = 10 VP
+    [8, 15],   // 8 islands  = 15 VP
     [10, 20],  // 10 islands = 20 VP
     [12, 30],  // 12 islands = 30 VP
-    [14, 40],  // 14 islands = 40 VP
+    [14, 40],  // 14 islands = 40 VP, and so is anything above it
   ],
 };
 
@@ -224,18 +266,24 @@ export function getIslandName(islandId) {
  *                     artwork as images/goal_private.png)
  *   island_large_1  = 3 coins       | island_large_2  = 4 coins
  */
+// BAL-4 / BAL-4a (Dean, 26 July 2026): the printed VP is now flat per SIZE —
+// Small 1, Medium 2, Large 4 — where it used to run 1/2, 3/4, 5/6 across the
+// two variants. Both variants of a size score identically now; the variant is
+// carried entirely by the pagoda `reward`, which is unchanged. Keep these in
+// step with ISLAND_SIZES.vpPerPiece in rules.js: festival scoring reads the
+// TILE's `vp`, so a mismatch would silently pay the wrong rate.
 export const ISLAND_TILES = {
   small: [
     { variant: 1, vp: 1, image: 'island_small_1.png',  reward: { type: 'coins',       amount: 1 } },
-    { variant: 2, vp: 2, image: 'island_small_2.png',  reward: { type: 'coins',       amount: 2 } },
+    { variant: 2, vp: 1, image: 'island_small_2.png',  reward: { type: 'coins',       amount: 2 } },
   ],
   medium: [
-    { variant: 1, vp: 3, image: 'island_medium_1.png', reward: { type: 'recruit',     amount: 2 } },
-    { variant: 2, vp: 4, image: 'island_medium_2.png', reward: { type: 'privateGoal', amount: 1 } },
+    { variant: 1, vp: 2, image: 'island_medium_1.png', reward: { type: 'recruit',     amount: 2 } },
+    { variant: 2, vp: 2, image: 'island_medium_2.png', reward: { type: 'privateGoal', amount: 1 } },
   ],
   large: [
-    { variant: 1, vp: 5, image: 'island_large_1.png',  reward: { type: 'coins',       amount: 3 } },
-    { variant: 2, vp: 6, image: 'island_large_2.png',  reward: { type: 'coins',       amount: 4 } },
+    { variant: 1, vp: 4, image: 'island_large_1.png',  reward: { type: 'coins',       amount: 3 } },
+    { variant: 2, vp: 4, image: 'island_large_2.png',  reward: { type: 'coins',       amount: 4 } },
   ],
 };
 
@@ -244,12 +292,17 @@ export const ISLAND_TILES = {
  * The size totals are what the rulebook fixes; the split between the two
  * variants of a size is ours to choose within those totals.
  *
- *   12-island (2-3 players): Small 4 / Medium 3 / Large 3   (B6 -- was 3/5/2)
+ *   12-island (2-3 players): Small 5 / Medium 3 / Large 3   (BAL-8 -- was 4/3/3)
  *   18-island (4-6 players): Small 6 / Medium 6 / Large 4
+ *
+ * The deck must supply exactly one tile per NON-STARTER island, so the totals
+ * are (island count - starterCount). BAL-8 cut the small board from two starters
+ * to one, which freed a position: it takes the extra Small tile below. The big
+ * board still has two starters and 16 tiles, so it is unchanged.
  */
 export const ISLAND_TILE_DISTRIBUTION = {
   '12-island': {
-    small1: 2,
+    small1: 3,   // BAL-8: was 2 -- the island freed by dropping to one starter
     small2: 2,
     medium1: 2,
     medium2: 1,
@@ -350,6 +403,44 @@ export function getWaterBonus(board, x, y) {
 export function isStarterIsland(board, islandId) {
   const island = getIsland(board, islandId);
   return island?.isStarter || false;
+}
+
+/**
+ * Draw this board's starter islands at random (BAL-8).
+ *
+ * Starters used to be two fixed corners, S1 and S2, printed on the board. They
+ * are now drawn from the same pool as every other island, exactly the way the
+ * island TILES already are — the small board takes one, the big board two.
+ *
+ * Why: with two fixed corner starters, both shared by every player, nobody ever
+ * chose between them — players simply worked whichever was nearer, so the second
+ * starter was a readability tax rather than a decision, and two of twelve
+ * islands could never score (a starter takes neither pagodas nor festivals).
+ * Drawing the start instead makes the opening a different puzzle every game on a
+ * board whose geometry is otherwise fixed. Measured across 200 games, game
+ * length was identical (50 turns) whether the drawn starter was a 2-connection
+ * corner or a 5-connection hub, so this adds variety without adding swing.
+ *
+ * Returns a COPY of the board config. BOARD_12/BOARD_18 are module-level
+ * constants shared by every game in the tab, so flagging islands in place would
+ * leak into the next game — the same hazard randomiseWaterRewards() guards
+ * against.
+ */
+export function chooseStarterIslands(board, rng = Math.random) {
+  const count = typeof board.starterCount === 'number' ? board.starterCount : 2;
+
+  // Fisher-Yates over a copy of the indices, then take the first `count`.
+  const indices = board.islands.map((_, i) => i);
+  for (let i = indices.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [indices[i], indices[j]] = [indices[j], indices[i]];
+  }
+  const chosen = new Set(indices.slice(0, Math.min(count, indices.length)));
+
+  return {
+    ...board,
+    islands: board.islands.map((island, i) => ({ ...island, isStarter: chosen.has(i) })),
+  };
 }
 
 export function getStarterIslands(board) {

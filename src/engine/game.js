@@ -3,7 +3,7 @@
  * Pure functions - no DOM references, fully testable
  */
 
-import { BOARD_12, BOARD_18, getIsland, getWaterBonus, getStarterIslands, createIslandTileDeck, assignIslandTiles } from './boards.js';
+import { BOARD_12, BOARD_18, getIsland, getWaterBonus, getStarterIslands, chooseStarterIslands, createIslandTileDeck, assignIslandTiles } from './boards.js';
 import {
   PLAYER_COLORS,
   STARTING_RESOURCES,
@@ -14,8 +14,8 @@ import {
   SIDE_ACTIONS,
   ISLAND_SIZES,
   LUCKY_FISH_COSTS,
+  PROSPERITY,
   MAX_BRIDGES_PER_CONNECTION,
-  CROW,
   FESTIVAL,
   createPublicGoalStacks,
   dealPrivateGoals,
@@ -38,12 +38,12 @@ import { getMove3BlockReason, getIslandWorkerCap, countAllWorkersOnIsland } from
  *
  *   pendingStartIslandRecruit  number  workers owed that must be placed on one of
  *                                      the two START islands, player's choice per
- *                                      worker (0 = none). Set by the Crow's
- *                                      'recruit2' bonus, and by whatever part of a
- *                                      `recruit` pagoda tile reward would not fit
- *                                      within its own island's worker cap
+ *                                      worker (0 = none). Set by whatever part of
+ *                                      a `recruit` pagoda tile reward would not
+ *                                      fit within its own island's worker cap
  *                                      (R7, R12). Private goals no longer recruit
- *                                      at all (R11).
+ *                                      at all (R11), and BAL-13 deleted the §7.3
+ *                                      side action that was the other source.
  *   pendingBridgeRecruit       object  workers owed by a `W` water bonus, which
  *                              |null   must go on one of the two islands the new
  *                                      bridge connects (R7):
@@ -93,8 +93,12 @@ import { getMove3BlockReason, getIslandWorkerCap, countAllWorkersOnIsland } from
  *   festivalInvited2Islands    boolean  called a festival with workers present
  *                                       on 2+ distinct islands exactly one
  *                                       bridge away
- *   fishRestoredToThree        boolean  regained fish up to 3 at a festival
- *                                       (i.e. actually gained at least 1)
+ *   fishRestored               boolean  actually gained at least one fish back at
+ *                                       a festival. Was `fishRestoredToThree`
+ *                                       until BAL-13, which made a player's
+ *                                       maximum their own (`fishMax`) rather
+ *                                       than a literal 3 — the test was never
+ *                                       "up to three", only "did you gain any".
  *   twoWaterBonusesOneBridge   boolean  a single bridge build collected 2+
  *                                       water bonuses
  *   publicGoalsClaimed         number   public goal cards this player has claimed
@@ -110,7 +114,7 @@ function createEventFlags() {
     festivalAlone: false,
     festivalWith3PlusOpponents: false,
     festivalInvited2Islands: false,
-    fishRestoredToThree: false,
+    fishRestored: false,
     twoWaterBonusesOneBridge: false,
     publicGoalsClaimed: 0,
   };
@@ -140,6 +144,15 @@ export function createGame(playerConfigs, boardConfig = null, options = {}) {
       waterBonuses: randomiseWaterRewards(boardConfig.waterBonuses, options.rng ?? Math.random),
     };
   }
+
+  // BAL-8: draw the starter island(s) — one on the small board, two on the big
+  // one — from the same pool as every other island, rather than using two fixed
+  // printed corners. Returns a COPY, for the same reason the water shuffle does.
+  //
+  // This must run BEFORE the tile deck is dealt: assignIslandTiles() gives a
+  // tile to every non-starter island, so which islands are starters decides how
+  // many tiles are needed.
+  boardConfig = chooseStarterIslands(boardConfig, options.rng ?? Math.random);
 
   // Create and shuffle island tile deck
   const tileDecks = createIslandTileDeck(boardConfig.name);
@@ -187,8 +200,26 @@ export function createGame(playerConfigs, boardConfig = null, options = {}) {
     isHuman: config.isHuman,
     color: config.color || PLAYER_COLORS[idx],
     aiDifficulty: config.aiDifficulty || 'easy',
-    coins: STARTING_RESOURCES.coins,
+    // BAL-1: turn-order compensation — seat 0 gets the base purse, each later
+    // seat one coin more. `idx` IS the seat: playerConfigs arrives in turn order
+    // and the starting player is index 0.
+    coins: STARTING_RESOURCES.coins + idx * STARTING_RESOURCES.coinsPerSeatStep,
     fish: STARTING_RESOURCES.fish,
+    /**
+     * How many fish this player OWNS. A festival refills to this, not to
+     * STARTING_RESOURCES.fish.
+     *
+     * BAL-17: nothing decrements this any more — the fish sacrifice that used to
+     * (BAL-13, §7.4 option 2) is deleted — so it is permanently
+     * STARTING_RESOURCES.fish. It is KEPT deliberately rather than inlined,
+     * because private goals #26 Palace Patron ("Gain back all of your fish after
+     * a Festival") and #28 Fishy ("Have all of your fish in the Palace") are
+     * worded against the player's own supply, and `allFishInPalace` plus the
+     * festival refill below read this field. All three are correct as written and
+     * robust to any future change in the fish count; hard-coding a 3 in their
+     * place would be churn for no gain.
+     */
+    fishMax: STARTING_RESOURCES.fish,
     // R1: the Lucky Fish price track is PER PLAYER. This counts how many of this
     // player's own fish are currently in the Palace, and indexes
     // LUCKY_FISH_COSTS (3/5/7). Reset to 0 for everyone present at a festival.
@@ -199,23 +230,64 @@ export function createGame(playerConfigs, boardConfig = null, options = {}) {
     bridgeTokensRemaining: STARTING_RESOURCES.bridgeTokens,
     privateGoals: playerGoals[idx] || [],
     privateGoalsCompleted: [],
-    holdsKarasu: false,  // Crow token
     // Event-triggered private goals — see the comment block above createGame()
     eventFlags: createEventFlags(),
   }));
 
-  // Place starting workers on starter islands (S1 and S2), 2 on each.
+  // Place starting workers on the starter islands.
   //
   // These do NOT come out of the personal supply: STARTING_RESOURCES splits the
   // 12 workers a player owns into `workerOnBoard: 4` and `workersInSupply: 8`, so
   // the 8 is already what is left AFTER this placement. Subtracting here as well
   // double-counted it and started everybody on 4 in supply instead of 8 — which
   // showed up as a player running out of workers a couple of recruits in.
+  //
+  // Every player places 2 workers on each starter island.
+  //
+  // Two alternative openings were built and measured as turn-order
+  // compensation, and BOTH are reverted (Dean, 26 July 2026):
+  //   BAL-7   separate corners, 4+0 / 0+4 — cut the first-player rate 68% -> 58%,
+  //           but opponents' share of festival VP fell 22% -> 17% and blowouts
+  //           rose 36% -> 42%. It bought fairness by removing interaction.
+  //   BAL-7a  asymmetric 1+1 / 1+2 — kept interaction (23%) but barely moved
+  //           turn order (59%) and left only 18% of games inside 10%.
+  // The measured winner was a third option (2+2 against 2+3, keeping full board
+  // presence and giving seat 2 a fifth worker: 57%, 35% blowouts, 31% close
+  // games) — recorded in balance-changes.md if turn-order work resumes.
+  // BAL-9: the worker progression by seat — the starting player places
+  // `startWorkersFirstSeat`, and each seat after them places one more. This is
+  // the whole of the turn-order compensation. Whatever is not placed waits in
+  // the personal supply, so a player always owns workerOnBoard +
+  // workersInSupply workers in total, whichever seat they are in.
+  //
+  // It applies ONLY on a board with a single starter island — the 12-island
+  // board, so 2 and 3 players. Measured at four players on the two-starter
+  // board, the progression made things dramatically WORSE: flat 4/4/4/4 gives
+  // seats 28/26/23/24 (a 5-point spread, every seat inside 1 sigma), while
+  // 3/4/5/6 gives 43/22/20/14 — a 29-point spread with the first seat 6.7 sigma
+  // clear. The likely reason is dilution: with two starters, extra workers are
+  // split across both islands and buy less presence on either, so handing later
+  // seats more of them weakens rather than helps. With one starter every worker
+  // lands in the same place and the count is pure advantage.
   const starterIslands = getStarterIslands(boardConfig);
+  const useProgression = starterIslands.length === 1;
+
   for (let i = 0; i < playerCount; i++) {
-    for (const starterIsland of starterIslands) {
-      islands[starterIsland.id].workers[i] = 2;
-    }
+    const toPlace = useProgression
+      ? STARTING_RESOURCES.startWorkersFirstSeat + i
+      : STARTING_RESOURCES.workerOnBoard;
+
+    // Spread as evenly as the count allows; any remainder goes on the first
+    // starter, so 3 workers over 2 starters is 2 and 1 rather than a fraction.
+    let remaining = toPlace;
+    starterIslands.forEach((starterIsland, slot) => {
+      const share = Math.ceil(remaining / (starterIslands.length - slot));
+      islands[starterIsland.id].workers[i] = share;
+      remaining -= share;
+    });
+
+    players[i].workersInPersonalSupply =
+      STARTING_RESOURCES.workerOnBoard + STARTING_RESOURCES.workersInSupply - toPlace;
   }
 
   // Create public goal stacks
@@ -240,7 +312,6 @@ export function createGame(playerConfigs, boardConfig = null, options = {}) {
     },
     publicGoalStacks,
     availablePrivateGoals: remainingPrivateGoals,  // draw deck for `PG` water tiles
-    crowHolder: null,                 // playerId or null
     // B5: the Sorin supply scales with the PLAYER COUNT (§3.13), not with the
     // board — the board configs deliberately carry no `sorinCount`.
     sorinSupply: SORIN_BY_PLAYER_COUNT[playerCount] ?? SORIN_BY_PLAYER_COUNT[2],
@@ -548,11 +619,9 @@ function awardPagodaTileReward(gameState, player, reward, islandId) {
  *
  * The two pending-recruit flags are permissions that only the UI knows how to
  * prompt for, and endTurn() wipes them — so a player with no UI in front of them
- * forfeits the workers. That was survivable while the Crow was the only source
- * (and the heuristic bot simply took the coins instead), but R12 can route part
- * of a medium island's "recruit 2 workers" through the same flag whenever that
- * island is short of room, and a bot cannot decline a pagoda tile's printed
- * reward. So the bots call this instead.
+ * forfeits the workers. R12 routes part of a medium island's "recruit 2 workers"
+ * through the start-island flag whenever that island is short of room, and a bot
+ * cannot decline a pagoda tile's printed reward. So the bots call this instead.
  *
  * The choice made here is deliberately dull rather than clever: fill the legal
  * islands in board order, respecting the worker cap (which every recruit obeys
@@ -605,7 +674,8 @@ export function autoPlaceOwedRecruits(gameState) {
 
 /**
  * Hold a festival on an island
- * This is the most complex action - handles majority check and scoring for all players
+ * This is the most complex action - handles the §5.4 requirements and the
+ * scoring for all players
  */
 export function holdFestival(gameState, islandId) {
   const player = gameState.players[gameState.currentPlayerIndex];
@@ -675,11 +745,14 @@ export function holdFestival(gameState, islandId) {
     );
   }
 
-  // Validate: player has majority (ties OK)
-  const majority = getIslandMajority(gameState, islandId);
-  if (!majority.leaders.includes(player.id)) {
-    throw new Error('Must have the majority of pieces on the island');
-  }
+  // BAL-18 (Dean, 26 July 2026): the FOURTH requirement — you must lead on
+  // pieces (ties allowed) — is GONE. A festival now needs only the three
+  // structural facts above: tall enough pagoda, enough bridges, your own worker
+  // present. Anyone standing on a legal island may call it, however outnumbered.
+  // Deliberately not replaced with a weaker test: the caller still pays for it
+  // by handing every other player their own pieces' VP (see the scoring loop
+  // below), which is the self-correcting brake the majority rule was doing
+  // badly.
 
   // === SCORING ===
   const vpScored = {};
@@ -777,12 +850,18 @@ export function holdFestival(gameState, islandId) {
   //    resets that player's price to the first step (3 coins) — `fishPlaced` is
   //    both "how many of my fish are in the Palace" and the index into
   //    LUCKY_FISH_COSTS, so one field does both jobs.
+  //
+  //    The refill goes to THAT PLAYER'S OWN maximum, not to the starting 3.
+  //    Nothing lowers `fishMax` since BAL-17 deleted the fish sacrifice, so the
+  //    two are the same number today — but this is the line private goal #26
+  //    ("gain back ALL of your fish") is written against, and reading the field
+  //    keeps the refill correct if the fish count ever moves again.
   const callerFishBefore = player.fish;
   for (const pidx in islandState.workers) {
     const count = islandState.workers[pidx] || 0;
     if (count > 0) {
       const attendee = gameState.players[parseInt(pidx)];
-      attendee.fish = STARTING_RESOURCES.fish;
+      attendee.fish = attendee.fishMax ?? STARTING_RESOURCES.fish;
       attendee.fishPlaced = 0;
       const row = breakdown.find(r => r.id === attendee.id);
       if (row) row.fishReturned = true;
@@ -813,8 +892,8 @@ export function holdFestival(gameState, islandId) {
   if (otherWorkerCounts.length === 0) {
     flags.festivalAlone = true;
   } else if (otherWorkerCounts.every(count => callerWorkers <= count)) {
-    // "Fewest workers of any player present." Ties COUNT - the same reading as
-    // the majority rule, where you need only that nobody has MORE than you.
+    // "Fewest workers of any player present." Ties COUNT - you need only that
+    // nobody present has FEWER than you.
     // Requires someone else to actually be present: with nobody to compare
     // against the test is vacuous, and being alone is already its own card.
     flags.festivalWithFewestWorkers = true;
@@ -838,10 +917,10 @@ export function holdFestival(gameState, islandId) {
     flags.festivalInvited2Islands = true;
   }
 
-  // Step 2 above set the caller's fish to 3; this only counts if they were
-  // actually short and therefore gained at least one.
+  // Step 2 above refilled the caller to their own maximum; this only counts if
+  // they were actually short and therefore gained at least one back.
   if (player.fish > callerFishBefore) {
-    flags.fishRestoredToThree = true;
+    flags.fishRestored = true;
   }
 
   gameState.turnState.mainActionDone = true;
@@ -967,10 +1046,13 @@ export function move3(gameState, movements = []) {
  * THE ONE SIDE ACTION OF THE TURN
  *
  * §7: a turn is one main action plus AT MOST ONE side action - complete a goal
- * (public or private, §7.1), take the Crow (§7.3) or spend a Lucky Fish (§7.4).
+ * (public or private, §7.1), or use a Lucky Fish for an extra main action (§7.4).
  * The fish IS the side action, not a free extra on top of one.
  *
- * getValidActions() gates on this, but every one of these four entry points used
+ * BAL-19's Prosperity (§5.5) is a MAIN action, not one of these, so a player who
+ * takes the money still has their side action — see prosperity().
+ *
+ * getValidActions() gates on this, but every one of these entry points used
  * to SET turnState.sideActionDone without ever CHECKING it, so a bot or a
  * scripted play that called the engine directly could claim two goals or spend
  * three fish in one turn. The engine now enforces its own rule.
@@ -1055,61 +1137,83 @@ export function completePrivateGoal(gameState, goalIndex) {
 }
 
 /**
- * Take the Crow token (Karasu)
- * bonusChoice = 'recruit2' | 'coins3'
+ * Take coins (BAL-19, §5.5) — the fifth Main Action.
  *
- * R2 (§7.3). The Crow is a loan, not a one-off debt:
- *   - you need 4+ VP to take it at all;
- *   - it costs 4 VP EVERY time you take it, including taking it back off
- *     somebody who took it off you (there is no "already paid" discount);
- *   - while you hold it you collect 2 coins at the start of each of YOUR turns
- *     (paid by endTurn(), so the turn you take it you collect nothing);
- *   - you lose 10 VP if you are still holding it at game end.
- * The 12-coin buyback is deleted outright: the only way the Crow leaves you is
- * for another player to take it.
+ * Spend your MAIN ACTION to take PROSPERITY.coins and nothing else. This is the
+ * game's rescue valve: the move a player makes when they have no money and no
+ * legal build, and it is deliberately available even when they have plenty of
+ * both, so that taking it is a decision rather than a status.
+ *
+ * The SIDE ACTION IS UNAFFECTED. This function sets `mainActionDone` and nothing
+ * else, so a player who takes the money may still complete a goal or spend a
+ * Lucky Fish in the same turn, exactly as after any other main action. Do not be
+ * tempted to close `sideActionDone` here — that would make the action strictly
+ * worse than it measured, and the numbers in balance-changes.md were taken with
+ * the side action open.
+ *
+ * There is no per-game limit and no per-turn limit beyond the obvious one: it is
+ * the main action, so it happens at most once a turn by construction.
+ *
+ * Replaces discardPrivateGoal(), which is deleted along with its
+ * `turnState.goalDiscardDone` gate — see PROSPERITY in rules.js for why.
  */
-export function takeCrowGoal(gameState, bonusChoice) {
+export function prosperity(gameState) {
   const player = gameState.players[gameState.currentPlayerIndex];
 
-  requireSideAction(gameState, 'take the Crow');
-
-  // Validate the bonus choice BEFORE anything is charged, so a bad choice cannot
-  // cost the player 4 VP for nothing.
-  if (bonusChoice !== 'recruit2' && bonusChoice !== 'coins3') {
-    throw new Error('Invalid bonus choice');
+  // A Lucky Fish buys a Bridge, a Pagoda or a Festival and nothing else (§7.4),
+  // so it can never pay for this — and paying 3 coins to gain 3 would be a
+  // pointless loop anyway. Hence the plain flag check rather than
+  // canTakeMainAction(), which would let a pending fish action through.
+  if (gameState.turnState && gameState.turnState.mainActionDone) {
+    throw new Error('Main action already taken this turn');
   }
 
-  if (player.score < CROW.entryRequirement) {
-    throw new Error(
-      `Need at least ${CROW.entryRequirement} VP to take the Crow (have ${player.score})`
-    );
+  player.coins += prosperityPayout(gameState, player.id);
+  gameState.turnState.mainActionDone = true;
+}
+
+/**
+ * Islands where this player owns the TOP floor of the pagoda.
+ *
+ * The top floor is the last one placed, so this is `floors[floors.length - 1]`
+ * and nothing more - a sorin cap does not change it, it freezes it, which is the
+ * property that makes the marker worth having.
+ *
+ * Exported because the bot scorer and the action menu both need the same number
+ * as the engine. A second implementation anywhere would drift.
+ */
+export function countTopFloors(gameState, playerId) {
+  let n = 0;
+  for (const islandId in gameState.islands) {
+    const floors = gameState.islands[islandId].pagoda.floors;
+    if (!floors.length) continue;
+    if (String(floors[floors.length - 1].playerId) === String(playerId)) n++;
   }
+  return n;
+}
 
-  // Charged on EVERY take. Losing the Crow to someone else costs the previous
-  // holder nothing — they simply stop paying.
-  player.score -= CROW.takeCost;
-
-  // Remove from previous holder (if any)
-  if (gameState.crowHolder !== null && gameState.crowHolder !== player.id) {
-    const prevHolder = gameState.players[gameState.crowHolder];
-    prevHolder.holdsKarasu = false;
+/** Islands where this player owns AT LEAST ONE pagoda floor (the other ramp). */
+export function countOwnedPagodas(gameState, playerId) {
+  let n = 0;
+  for (const islandId in gameState.islands) {
+    const floors = gameState.islands[islandId].pagoda.floors;
+    if (floors.some(f => String(f.playerId) === String(playerId))) n++;
   }
+  return n;
+}
 
-  // Assign to current player
-  gameState.crowHolder = player.id;
-  player.holdsKarasu = true;
-
-  // Apply bonus
-  if (bonusChoice === 'recruit2') {
-    // R7: workers recruited by the Crow go to a START island of the player's
-    // choice, so the engine records the debt and the UI places them.
-    gameState.turnState.pendingStartIslandRecruit =
-      (gameState.turnState.pendingStartIslandRecruit || 0) + 2;
-  } else {
-    player.coins += 3;
-  }
-
-  gameState.turnState.sideActionDone = true;
+/**
+ * What Prosperity pays THIS player right now (5.5).
+ *
+ * With `PROSPERITY.perTopFloor` at 0 - the adopted rule - this is the flat
+ * payout and the board is not consulted at all.
+ */
+export function prosperityPayout(gameState, playerId) {
+  const perTop = PROSPERITY.perTopFloor || 0;
+  const perOwned = PROSPERITY.perOwnedPagoda || 0;
+  return PROSPERITY.coins
+    + (perTop ? perTop * countTopFloors(gameState, playerId) : 0)
+    + (perOwned ? perOwned * countOwnedPagodas(gameState, playerId) : 0);
 }
 
 /**
@@ -1134,7 +1238,7 @@ export function spendLuckyFish(gameState, extraMainAction) {
 
   const fishPlaced = player.fishPlaced || 0;
   if (fishPlaced >= LUCKY_FISH_COSTS.length) {
-    throw new Error(`All ${LUCKY_FISH_COSTS.length} of your Lucky Fish are already in the Palace`);
+    throw new Error('All of your Lucky Fish are already in the Palace');
   }
 
   const cost = LUCKY_FISH_COSTS[fishPlaced];
@@ -1191,15 +1295,11 @@ export function endTurn(gameState) {
 
   gameState.turnCount++;
 
-  // R2: Crow income. Paid to the player whose turn is STARTING, which is why it
-  // lives here rather than in takeCrowGoal() - the turn on which you take the
-  // Crow pays you nothing, and every later turn of yours pays 2 coins.
-  if (!gameState.gameOver) {
-    const nextPlayer = gameState.players[gameState.currentPlayerIndex];
-    if (nextPlayer && nextPlayer.holdsKarasu) {
-      nextPlayer.coins += CROW.incomePerTurn;
-    }
-  }
+  // BAL-13: there is NO per-turn income any more. BAL-11's §7.3 side action paid
+  // 1 coin per token per turn, and it went with that action — per-turn income
+  // and "a genuinely optional rescue" could not coexist on the same card, and
+  // the income was exactly what made taking one correct on every turn of the
+  // game. See balance-changes.md, BAL-10 to BAL-13.
 }
 
 /**
@@ -1241,7 +1341,7 @@ export function checkEndGame(gameState) {
 }
 
 /**
- * Calculate final scores including longest chain bonus and penalties
+ * Calculate final scores including the island-group bonus and penalties
  * Idempotent: only ever adjusts scores once per game.
  */
 export function calculateFinalScores(gameState) {
@@ -1250,21 +1350,15 @@ export function calculateFinalScores(gameState) {
   }
   gameState.finalScoresApplied = true;
 
-  // Longest chain bonus (per-player table bonus + 15 VP for the overall
-  // longest). This also seeds player.endGame with the breakdown the end screen
-  // has to show (B9).
+  // Island-group bonus (per-player table bonus + 15 VP for the biggest group of
+  // all — BAL-15 made that a connected group rather than a route). This also
+  // seeds player.endGame with the breakdown the end screen has to show (B9).
+  //
+  // BAL-13: that is now the WHOLE of final scoring. The §7.3 side action's
+  // end-game penalty was the only other step and that action is deleted. BAL-17's
+  // discard is paid in cards, during the game, not in VP at the end — a discarded
+  // goal simply never scores.
   applyEndGameBonuses(gameState);
-
-  // Crow penalty (R2 — 10 VP)
-  for (const player of gameState.players) {
-    const penalty = player.holdsKarasu ? CROW.endGamePenalty : 0;
-    player.score -= penalty;
-    // applyEndGameBonuses() always creates endGame; the guard is only for a
-    // caller that reached here with a hand-built state.
-    if (player.endGame) {
-      player.endGame.crowPenalty = penalty;
-    }
-  }
 }
 
 /**
@@ -1435,24 +1529,23 @@ function getBridgesOnIsland(gameState, islandId) {
  *
  * Dean, 26 July 2026: *"it is the number of unique bridges — the length of these
  * bridges is not relevant."* So a 4-cell bridge counts once, and two bridges
- * stacked on the same island pair count twice. This is the same count majority
- * and festival scoring use; the festival requirement is not a special case.
+ * stacked on the same island pair count twice. This is the same count festival
+ * scoring uses; the festival requirement is not a special case.
  */
 export function countBridgesOnIsland(gameState, islandId) {
   return getBridgesOnIsland(gameState, islandId).length;
 }
 
 /**
- * Work out who leads on pieces on an island
- * Ties DO count - every tied player is returned in `leaders`
- * Pieces = workers + bridges touching the island + pagoda floors
- * Returns { maxCount, leaders: [playerId, ...] }
+ * Pieces per player on an island: workers + bridges touching it + pagoda floors,
+ * as one undifferentiated pool per owner. Returns { playerId: count }.
  *
- * Exported so callers outside the engine (notably src/bots/heuristicBot.js,
- * which keeps a divergent worker-only copy) can use the one authoritative
- * definition instead of re-deriving it.
+ * This is the pool a festival PAYS OUT on (§6 step 2), and since BAL-18 that is
+ * all it is. It used to also decide who was allowed to call the festival — the
+ * old getIslandMajority(), which returned the leaders on this count; that rule
+ * is gone, so no caller may reintroduce a legality test from these numbers.
  */
-export function getIslandMajority(gameState, islandId) {
+export function getIslandPieceCounts(gameState, islandId) {
   const islandState = gameState.islands[islandId];
   const pieces = {};
 
@@ -1464,28 +1557,11 @@ export function getIslandMajority(gameState, islandId) {
     pieces[bridge.ownerId] = (pieces[bridge.ownerId] || 0) + 1;
   }
 
-  const pagodaFloors = islandState.pagoda.floors;
-  for (const floor of pagodaFloors) {
+  for (const floor of islandState.pagoda.floors) {
     pieces[floor.playerId] = (pieces[floor.playerId] || 0) + 1;
   }
 
-  let maxCount = 0;
-  for (const playerId in pieces) {
-    if (pieces[playerId] > maxCount) {
-      maxCount = pieces[playerId];
-    }
-  }
-
-  const leaders = [];
-  if (maxCount > 0) {
-    for (const playerId in pieces) {
-      if (pieces[playerId] === maxCount) {
-        leaders.push(parseInt(playerId));
-      }
-    }
-  }
-
-  return { maxCount, leaders };
+  return pieces;
 }
 
 /**
@@ -1594,7 +1670,7 @@ function validateWorkerPath(gameState, playerId, path, workerCounts = null) {
   // One entry PER BRIDGE CROSSED, not per owner. This used to be a Set, so a
   // path crossing two bridges owned by the same opponent charged the mover 2
   // coins and paid the owner 1 - a coin vanished from the economy every time.
-  // An array also keeps this path free of Sets, like the D4 crowPenaltyPaid fix.
+  // An array also keeps this path free of Sets, like the D4 penalty-paid fix.
   const tollsOwed = [];
 
   for (let i = 0; i < path.length - 1; i++) {
@@ -1712,7 +1788,7 @@ function getConnection(gameState, connectionId) {
  *
  * A turn is one main action (bridge / pagoda / festival / move3) plus at most
  * one side action (complete a goal / Lucky Fish). getValidActions() used to
- * ignore both flags and keep offering spent actions, so every caller had to
+ * ignore the flags and keep offering spent actions, so every caller had to
  * re-filter; the gate lives here now instead.
  *
  * Since R4 deleted the public-goal reward tiles, the ONLY way to get a second
@@ -1756,8 +1832,10 @@ export function getValidActions(gameState, playerId) {
   const canPagoda = canTakeMainAction(gameState, playerId, MAIN_ACTIONS.BUILD_PAGODA);
   const canMove3 = canTakeMainAction(gameState, playerId, MAIN_ACTIONS.MOVE_3);
   const canSideAction = canTakeSideAction(gameState, playerId);
+  const canMainAction = canTakeMainAction(gameState, playerId, MAIN_ACTIONS.PROSPERITY);
 
-  // Festival actions - for each island with workers and majority
+  // Festival actions - for each island the player has a worker on that meets
+  // the three structural requirements (BAL-18 removed the majority test)
   for (const islandId in gameState.islands) {
     if (!canFestival) break;
 
@@ -1784,14 +1862,13 @@ export function getValidActions(gameState, playerId) {
     // holdFestival().
     if (countBridgesOnIsland(gameState, islandId) < pagodaHeight) continue;
 
-    const majority = getIslandMajority(gameState, islandId);
-    if (majority.leaders.includes(playerId)) {
-      actions.push({
-        type: 'festival',
-        islandId,
-        description: `Hold festival on ${islandId}`,
-      });
-    }
+    // BAL-18: no majority test. Height, bridges and a worker of your own are
+    // the whole of §5.4 now, and all three are checked above.
+    actions.push({
+      type: 'festival',
+      islandId,
+      description: `Hold festival on ${islandId}`,
+    });
   }
 
   // Bridge actions - for each valid connection where player has worker.
@@ -1888,6 +1965,41 @@ export function getValidActions(gameState, playerId) {
         type: 'completePrivateGoal',
         goalIndex: i,
         description: `Complete private goal`,
+      });
+    }
+  }
+
+  // Take coins (§5.5, BAL-19) — the fifth MAIN action.
+  //
+  // Gated on canMainAction like every other main action, and NOT on being poor:
+  // the rule only works as a decision if a player with a board full of options is
+  // offered it and declines. Excluded when a Lucky Fish is pending, because a
+  // fish buys a Bridge, Pagoda or Festival only (§7.4) — canTakeMainAction()
+  // would wave a pending fish through, so this reads the flag directly.
+  if (canMainAction && !(gameState.turnState || {}).pendingLuckyFishAction) {
+    actions.push({
+      type: 'prosperity',
+      description: `Take ${prosperityPayout(gameState, playerId)} coins `
+        + '(main action; side action still allowed)',
+    });
+  }
+
+  // Spend a Lucky Fish (§7.4 option 1, R1/B8) — a side action that buys ONE
+  // extra main action.
+  //
+  // R1: the price is read off THIS player's own `fishPlaced` (3 / 5 / 7), so a
+  // player with fish in hand but not the coins for their own next Palace slot is
+  // not offered it. WHICH main action the fish buys is the caller's to choose and
+  // the caller's to perform — spendLuckyFish() only pays for it.
+  if (canSideAction) {
+    const fishPlaced = player.fishPlaced || 0;
+    const fishCost = LUCKY_FISH_COSTS[fishPlaced];
+
+    if (fishCost !== undefined && (player.fish || 0) > 0 && player.coins >= fishCost) {
+      actions.push({
+        type: 'luckyFish',
+        cost: fishCost,
+        description: `Spend a Lucky Fish (${fishCost} coins) for an extra main action`,
       });
     }
   }

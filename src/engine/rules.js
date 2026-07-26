@@ -7,9 +7,50 @@ export const PLAYER_COLORS = ['red', 'blue', 'green', 'yellow', 'purple', 'orang
 
 // Starting resources (from user input)
 export const STARTING_RESOURCES = {
+  // BAL-1 was a turn-order compensation — 4 coins for the first player, one
+  // more for each later seat — and it is REVERTED (Dean, 26 July 2026). The
+  // gradient it corrected for (P0 42% / P1 25% / P2 20% / P3 13% over 60
+  // 4-player games) was measured before the bots could use either side action
+  // in §7.3-§7.4. Completing that AI, and BAL-4a cutting the value of grabbing
+  // the best island first, removed the gradient on their own: isolated on the
+  // current build, flat coins give 30 / 28 / 20 / 22 while the ladder gave
+  // 10 / 28 / 32 / 30 — it inverted turn order rather than levelling it.
   coins: 5,
+  /**
+   * Extra starting coins per seat position after the first. Zero = every player
+   * starts with the same purse. Kept as a hook because turn-order compensation
+   * may be wanted again once there is human playtest data; createGame() already
+   * reads it, and a step of 0 is a no-op.
+   */
+  coinsPerSeatStep: 0,
+  /**
+   * Lucky Fish each player starts with. `player.fishMax` is seeded from it and a
+   * festival refills to `fishMax` rather than to this constant.
+   *
+   * BAL-17 deleted the only rule that ever moved `fishMax`, so it is now
+   * permanently equal to this number — see the note on `fishMax` in createGame()
+   * for why the indirection is kept anyway. Read `player.fishMax` for "how many
+   * fish does this player own"; this is only ever the setup value.
+   */
   fish: 3,
-  workerOnBoard: 4,     // 2 on each starter island (one per starter)
+  workerOnBoard: 4,     // spread evenly across the starter island(s)
+  /**
+   * BAL-9: turn-order compensation is a WORKER PROGRESSION BY SEAT. The starting
+   * player places `startWorkersFirstSeat` workers; every seat after them places
+   * one more. So 2 players is 3 / 4, three is 3 / 4 / 5, four is 3 / 4 / 5 / 6,
+   * and so on.
+   *
+   * With the starter island(s) drawn at random there is no placement decision
+   * left to make, so the compensation can be a pure count. Everything not placed
+   * waits in the personal supply, so every player still owns 12 workers whatever
+   * their seat — only the split between board and supply moves.
+   *
+   * Measured at three players over 400 games per ladder: 4/4/4 gave seats
+   * 47/33/20 and 3/4/4 gave 49/28/23, while 3/4/5 gave 38/33/29 — a 9-point
+   * spread against 26-28, with every seat inside +/-2 sigma of an even share.
+   * One step of compensation was not enough; the progression is.
+   */
+  startWorkersFirstSeat: 3,
   workersInSupply: 8,   // remaining workers in personal supply (12 total)
   pagodaFloors: 12,     // in personal supply (R6 -- was 20; §2 "Per player")
   bridgeTokens: 20,     // in personal supply
@@ -58,6 +99,9 @@ export const MAIN_ACTIONS = {
   BUILD_PAGODA: 'pagoda',
   HOLD_FESTIVAL: 'festival',
   MOVE_3: 'move3',
+  // BAL-19 (§5.5): take PROSPERITY.coins and nothing else with your main
+  // action. The side action is untouched — see prosperity() in game.js.
+  PROSPERITY: 'prosperity',
 };
 
 // Side actions
@@ -71,10 +115,25 @@ export const SIDE_ACTIONS = {
  * minimum pagoda height the island needs before a festival may be held there
  * (R9 / §5.4 req. 1 -- the `1+`, `3+`, `5` printed on the tile art).
  */
+// BAL-4 (Dean, 26 July 2026): the VP ladder is flattened. It was 1 / 3 / 5 here
+// and 1-2 / 3-4 / 5-6 on the tiles, which put winning scores at 210-260 against
+// a design target of ~150. Festival VP was 66% of everything scored and the
+// large islands alone carried 52% of it, so the per-piece multiplier — not any
+// one component — was the inflation. The two variants of each size now score
+// the SAME; they still differ in their pagoda reward.
+//
+// BAL-4a (Dean, 26 July 2026): large moved 3 -> 4. At a flat 1/2/3 the large
+// island was the worst deal on the board — its entry cost is unchanged and is
+// the steepest in the game (5 pagoda floors AND 5 bridges) while its payout had
+// fallen 45%, so festivals on large islands dropped from 25% to 14%. Restoring
+// the premium here is the one-variable alternative to lowering the entry cost.
+//
+// minFestivalHeight is untouched: it is the `1+ / 3+ / 5` printed on the art
+// and is a build requirement, not a score.
 export const ISLAND_SIZES = {
   small: { vpPerPiece: 1, workerCap: 4, minFestivalHeight: 1 },
-  medium: { vpPerPiece: 3, workerCap: 5, minFestivalHeight: 3 },
-  large: { vpPerPiece: 5, workerCap: 6, minFestivalHeight: 5 },
+  medium: { vpPerPiece: 2, workerCap: 5, minFestivalHeight: 3 },
+  large: { vpPerPiece: 4, workerCap: 6, minFestivalHeight: 5 },
 };
 
 /**
@@ -83,20 +142,86 @@ export const ISLAND_SIZES = {
  * The track is per-player, not a shared 3-slot strip on the board -- see
  * `player.fishPlaced`.
  */
-export const LUCKY_FISH_COSTS = [3, 5, 7];
+// BAL-14 (Dean, 26 July 2026): flattened from 3 / 5 / 7.
+//
+// The old top rung cost MORE than the action it bought. An extra main action is
+// worth ~3 VP and a coin ~0.5, so the ladder ran +1.5 / +0.5 / -0.5 in surplus:
+// a rational player never spent their third fish at all. That made BAL-13's
+// fish sacrifice a non-decision — every measured player sold their third fish,
+// at every price down to 4 coins, because they were disposing of something
+// already worthless. At 3 / 4 / 5 all three fish are worth using
+// (+1.5 / +1.0 / +0.5), so giving one up costs something real.
+//
+// It is also the price cut the economy needed: BAL-13 removed the old §7.3
+// income without replacing it, and cheaper fish put the coins back through a
+// sink players already understand rather than through a new faucet.
+export const LUCKY_FISH_COSTS = [3, 4, 5];
 
 /**
- * Crow mechanics (R2, §7.3).
- * You may only take the Crow with 4+ VP, and you pay 4 VP EVERY time you take it
- * (not just the first). While you hold it you collect 2 coins at the start of
- * each of your turns, and you lose 10 VP if you still hold it at game end.
- * There is no buyback -- the Crow only leaves you when another player takes it.
+ * BAL-19 (Dean, 26 July 2026): TAKE COINS (§5.5) — the fifth Main Action.
+ *
+ * As your MAIN ACTION, take this many coins and do nothing else with it. Your
+ * SIDE ACTION is unaffected: you may still complete a goal or spend a Lucky Fish
+ * in the same turn, exactly as normal.
+ *
+ * This replaces BAL-17's "discard a private goal for £3", which is deleted. That
+ * rule worked as an economy fix — destitution halved — but it turned the private
+ * goal deck into a coin faucet: four cards were binned for every one completed,
+ * 64% of bins happened in the first quarter of the game, and private goals fell
+ * to 4.8% of all VP. It was the standard opening, not a rescue.
+ *
+ * Two properties this has and the bin did not:
+ *
+ *   - it COSTS THE WHOLE MAIN ACTION, so there is a real price. The bin was free,
+ *     which is precisely why every player took it on turn one.
+ *   - it is INFINITE. The bin could run dry — an empty hand plus an empty purse
+ *     on 10.4% of two-player turns — and a dry valve is why roughly 1% of games
+ *     could not reach an end trigger at all. Measured over 1,400 games with this
+ *     rule instead: zero unfinished games, at every price tested.
+ *
+ * The deck goes back to being quests: private goal completions measured
+ * 1.12 -> 2.79 per player at 2p and 0.92 -> 2.36 at 3p, which is HIGHER than
+ * running no valve at all (2.43 / 1.99) — a solvent player can chase a card
+ * instead of limping.
+ *
+ * Priced at 3, not 5. Every price from 3 to 5 fixes the deadlock, so the choice
+ * is about feel: at £5 the action was a deliberate choice roughly two turns in
+ * three and inflated the winning score by 15 VP, while at £3 it is a genuine
+ * rescue half the time. £3 is also exactly the first Lucky Fish rung, so taking
+ * it buys back one action and nothing more.
+ *
+ * An OBJECT, not a bare number, so `sim.mjs` can re-price it at runtime and run
+ * both arms the same day — GOAL_DISCARD_COINS was a number export and could not
+ * be probed, which cost this project a round of work.
  */
-export const CROW = {
-  entryRequirement: 4,     // must have >= 4 VP to take it
-  takeCost: 4,             // -4 VP charged on EVERY take
-  incomePerTurn: 2,        // +2 coins at the start of each of your turns
-  endGamePenalty: 10,      // -10 VP if holding at game end
+export const PROSPERITY = {
+  /** Flat payout, taken by everyone regardless of position. */
+  coins: 3,
+  /**
+   * RAMP: extra coins per island where this player owns the TOP floor of the
+   * pagoda. Zero = the flat rule that was measured and adopted.
+   *
+   * Dean, 26 July 2026: the game used to carry a Prosperity action paying 1 coin
+   * per pagoda, dropped as unnecessary. This is the contested version of that
+   * idea - only ONE player can own the top floor of any pagoda, so it is a
+   * majority marker you can read at a glance without counting anything, and a
+   * sorin cap freezes it permanently.
+   *
+   * Set to 1 by `sim.mjs --probe-ramp=1` and measured against the flat rule
+   * before any of it becomes real. Both arms run the same code path, which is
+   * the whole reason the term lives here rather than in the harness.
+   */
+  perTopFloor: 0,
+  /**
+   * The OTHER ramp: extra coins per island where this player owns ANY pagoda
+   * floor, not just the top one. This is the original Prosperity Dean ran for a
+   * long time and then dropped - "1 coin per pagoda you have on the board".
+   *
+   * It ramps considerably harder than perTopFloor, because a player can hold a
+   * floor in every pagoda on the map while owning the top of almost none.
+   * Set by `sim.mjs --probe-ramp-any=1`. Zero = off.
+   */
+  perOwnedPagoda: 0,
 };
 
 // Maximum bridges any single island pair may carry (B10, §5.1)
@@ -104,11 +229,50 @@ export const MAX_BRIDGES_PER_CONNECTION = 3;
 
 // Festival scoring
 export const FESTIVAL = {
+  // BAL-23 (Dean, 26 July 2026): back to 2 VP per worker, reversing BAL-4.
+  //
+  // BAL-4 halved it because the bonus is FLAT — it does not scale with the island
+  // tile — so at 2 it would have grown to ~40% of all festival VP once the tile
+  // ladder was flattened to 1/2/3. That is exactly what it now does (55% of the
+  // caller's VP at 2 players), and it is now the POINT rather than the problem.
+  //
+  // What changed in between is BAL-18. Deleting the piece-majority requirement
+  // opened up WHO may call a festival and, as a side effect, cut the caller's
+  // share of one from 73% to 67% — the majority rule had been the thing that made
+  // a festival yours. The Firefly Bonus is the only part of a festival that
+  // belongs exclusively to the caller, so it is the lever that restores that
+  // without gating access again: measured, the caller keeps 74% at 2 VP.
+  //
+  // It also fixes the deeper problem. Festival VP was the single biggest source
+  // of points in the game and leading it predicted winning at 52% — a coin flip.
+  // At 2 VP that is 64%, and the whole predictor table compresses from a 52-81
+  // spread to 63-75, so no single path dominates.
+  //
+  // Note it does NOT make festivals more frequent (5.00 -> 5.15 per game at 2p):
+  // they are capped by the Sorin supply, not by their reward. It changes WHICH
+  // island is worth calling on — a flat bonus lifts a small-island festival 46%
+  // against a large one's 17%.
   fireflyBonusPerWorker: 2,  // 2 VP per adjacent worker
 };
 
-// Longest chain bonus
-export const LONGEST_CHAIN_BONUS = 15;
+/**
+ * Flat bonus for holding the LARGEST island group of all, ties included (§9.9).
+ *
+ * An object rather than a bare number so `sim.mjs --probe-longest=N` can re-price
+ * it at runtime and run both arms the same day. It was a `const` binding until
+ * 26 July 2026, which meant each module bound the value at import and no probe
+ * could reach it - the same trap GOAL_DISCARD_COINS fell into. Read
+ * `LONGEST_CHAIN.bonus`, never a copy.
+ *
+ * This is the one WINNER-TAKES-ALL term in end-game scoring: the reward ladder
+ * beside it pays every player something, but this pays exactly one. That makes it
+ * the first thing to look at for blowouts - measured, shrinking the LADDER makes
+ * blowouts worse (42% -> 47%), because the ladder is what pays a trailing player.
+ */
+export const LONGEST_CHAIN = { bonus: 15 };
+
+/** @deprecated read LONGEST_CHAIN.bonus - kept so old scratch harnesses import. */
+export const LONGEST_CHAIN_BONUS = LONGEST_CHAIN.bonus;
 
 // Number of public goal stacks in play (§3.5 -- 4 of the 6 goal types are chosen)
 export const PUBLIC_GOAL_SLOTS = 4;
@@ -166,6 +330,13 @@ export const GOAL_GROUPS = [
     text: 'Have this many coins, or more.',
     metric: 'coins',
     idPrefix: 'E',
+    // BAL-3 was raised to [10, 13, 16, 20, 24, 28] and REVERTED (Dean, 26 July
+    // 2026). The stack did clear 5.89 of 6 cards per game when it was measured,
+    // but that measurement predated the AI being able to spend the Lucky Fish.
+    // The Fish is a 3/5/7-coin sink, and switching it on dropped Merchant to
+    // 1.63 of 6 all by itself. Raising the thresholds on top of that took it to
+    // 1.03 — from the easiest stack in the game to the hardest. The economy
+    // fixed the goal; the goal did not need fixing. Left at the printed values.
     thresholds: [8, 10, 12, 14, 16, 18],
   },
   {
@@ -352,18 +523,33 @@ const PRIVATE_GOAL_DATA = [
   { id: 25, group: G.ECONOMIC, icon: 'coin.png', vp: 'vp_6.png', title: 'Wealthy Merchant',
     text: 'Have 10 or more coins',
     condition: { metric: 'coins', op: '>=', value: 10 } },
+  // BAL-13: was "Gain back 3 fish after a Festival", reworded against the
+  // player's OWN supply, which is what the flag has always meant (the engine
+  // only ever checked that they gained ANY fish back).
+  //
+  // KEPT after BAL-17 deleted the rule that could lower a player's maximum. The
+  // wording reads better than a printed 3 and is robust to any future change in
+  // the fish count — see the `fishMax` note in createGame().
   { id: 26, group: G.ECONOMIC, icon: 'palace.png', vp: 'vp_5.png', title: 'Palace Patron',
-    text: 'Gain back 3 fish after a Festival.',
-    condition: { metric: 'eventFlag', op: '>=', value: 1, flag: 'fishRestoredToThree' } },
+    text: 'Gain back all of your fish after a Festival.',
+    condition: { metric: 'eventFlag', op: '>=', value: 1, flag: 'fishRestored' } },
   { id: 27, group: G.ECONOMIC, icon: 'festival.png', vp: 'vp_8.png', title: 'Festival Fortune',
     text: 'Score if you start a Festival on an island with 3+ opponent meeples on it',
     condition: { metric: 'eventFlag', op: '>=', value: 1, flag: 'festivalWith3PlusOpponents' } },
   // "In the Palace" = fish you have spent on the Lucky Fish track. The track is
-  // per-player (R1), so this is `player.fishPlaced >= 3` -- all 3 of your own
-  // fish spent (they come back when you have a worker at a festival).
+  // per-player (R1), so this is all of your own fish spent at once (they come
+  // back when you have a worker at a festival).
+  //
+  // BAL-13: measured against the player's OWN maximum rather than a literal 3 —
+  // `allFishInPalace` is 1 exactly when fishPlaced >= fishMax, so the card says
+  // "all of your fish" and that is what it checks.
+  //
+  // KEPT after BAL-17. Nothing lowers `fishMax` any more, so this is the same
+  // test as a printed 3 today; it is the wording Dean specified and it survives
+  // any future change to how many fish a player owns.
   { id: 28, group: G.ECONOMIC, icon: 'bonus_action.png', vp: 'vp_7.png', title: 'Fishy',
-    text: 'Have all 3 fish in the Palace',
-    condition: { metric: 'luckyFishSlots', op: '>=', value: 3 } },
+    text: 'Have all of your fish in the Palace',
+    condition: { metric: 'allFishInPalace', op: '>=', value: 1 } },
   { id: 29, group: G.ECONOMIC, icon: 'island.png', vp: 'vp_7.png', title: 'Size Matters',
     text: 'Have meeples on islands of all 3 sizes - Small/Medium/Large',
     condition: { metric: 'workerSizeVariety', op: '>=', value: 3 } },
@@ -417,9 +603,15 @@ const PRIVATE_GOAL_DATA = [
   { id: 43, group: G.WORKER_FOCUS, icon: 'worker.png', vp: 'vp_7.png', title: 'Lone Wolf',
     text: 'Have exactly 1 worker on at least 4 different islands simultaneously',
     condition: { metric: 'ownWorkers', op: '==', value: 1, onIslands: 4 } },
+  // BAL-8: the two-player opening puts 3 or 4 workers on the single starter
+  // island, which satisfied this card at SETUP — free VP to whoever was dealt
+  // it. Restricted to non-starter islands, which is the card's intent anyway:
+  // "overcrowded" should mean an island you pushed into, not the one you were
+  // handed. tests/goals-check.mjs is what caught it — it asserts no private goal
+  // is claimable on a fresh board.
   { id: 44, group: G.WORKER_FOCUS, icon: 'worker.png', vp: 'vp_5.png', title: 'Overcrowded',
-    text: 'Have 3 or more of your own workers on a single island',
-    condition: { metric: 'ownWorkers', op: '>=', value: 3 } },
+    text: 'Have 3 or more of your own workers on a single non-starter island',
+    condition: { metric: 'ownWorkers', op: '>=', value: 3, islandFilter: 'nonStarter' } },
   { id: 45, group: G.WORKER_FOCUS, icon: 'worker.png', vp: 'vp_5.png', title: 'Homebody',
     text: 'Have 5 or more workers on a single starter island',
     condition: { metric: 'ownWorkers', op: '>=', value: 5, islandFilter: 'starter' } },

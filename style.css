@@ -647,6 +647,10 @@ select:focus {
   gap: var(--spacing-sm);
   font-size: 1rem;
   margin-bottom: var(--spacing-sm);
+  /* Let the seat / "on turn" tags drop to a second row rather than squeezing the
+     name into two lines — see .ff-player-name. */
+  flex-wrap: wrap;
+  row-gap: 4px;
 }
 
 /* Player stats as icon chips: the board's own art, the count, and the word.
@@ -725,9 +729,14 @@ select:focus {
    standing label and never competes with the solid "on turn" tag beside it.
    `margin-right: auto` keeps it tucked against the name and pushes "on turn"
    out to the right edge of the h4. */
-.ff-player-seat {
-  margin-right: auto;
-  font-size: 0.58rem;
+/* Who is driving a seat — Human / Easy Bot / Hard Bot. Drawn in the player panel
+   all game (.ff-player-seat) and again on the end screen (.ff-score-seat), where
+   the question "did the good bot win?" is the whole point of reading the table.
+   One look, two placements: only the margin differs, so the badge cannot drift
+   between the two screens. */
+.ff-player-seat,
+.ff-score-seat {
+  font-size: 0.58rem;      /* .ff-score-seat overrides this with an em size */
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -738,9 +747,69 @@ select:focus {
   opacity: 0.85;
 }
 
-.ff-player-seat--human { color: var(--cream); }
-.ff-player-seat--easy  { color: #93867a; }
-.ff-player-seat--hard  { color: var(--gold); }
+/* Pushes the "on turn" tag to the far end of the panel heading. End-screen lines
+   have their own layout, so the badge sits tight against the name there. */
+.ff-player-seat {
+  margin-right: auto;
+}
+
+.ff-score-seat {
+  display: inline-block;
+  vertical-align: 0.12em;
+  margin-left: 6px;
+  /* `em`, not `rem`: this badge appears both on a 0.95rem score line and inside
+     the 1.5rem winner headline, and a fixed size that suits one looks like a typo
+     in the other. Relative to its line it is the same badge in both places. */
+  font-size: 0.62em;
+  font-weight: 500;
+}
+
+.ff-player-seat--human,
+.ff-score-seat--human { color: var(--cream); }
+.ff-player-seat--easy,
+.ff-score-seat--easy  { color: #93867a; }
+.ff-player-seat--hard,
+.ff-score-seat--hard  { color: var(--gold); }
+
+/* Name and Crow token as one unit, so the token cannot be pushed onto a line of
+   its own and the name still wraps inside the panel the way it always did. */
+.ff-player-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  /* The panel is narrow enough that "Player 2" + the seat tag + "on turn" is
+     already a squeeze, and the h4 resolves that by wrapping the NAME. A token
+     stranded beside "Player" with the "2" under it reads as part of the name, so
+     the name is kept on one line and the row is allowed to wrap below it
+     instead — the tags are self-describing wherever they land. */
+  white-space: nowrap;
+}
+
+/* A player who owns fewer fish than the printed ladder is long carries an "of N"
+   note beside their supply count, because that is public and matters to everyone
+   at the table. Only drawn when it is true — BAL-17 deleted the rule that could
+   lower a player's maximum, so it is not drawn at all today. */
+.ff-pstat--fish:has(.ff-pstat-note) {
+  /* The label gives up the full-width bottom row so the note can sit beside it.
+     Every other stat keeps the two-row "icon value / label" layout. */
+  grid-template-areas:
+    "icon  value"
+    "label note";
+}
+
+.ff-pstat--fish:has(.ff-pstat-note) .ff-pstat-label {
+  text-align: left;
+}
+
+.ff-pstat-note {
+  grid-area: note;
+  justify-self: right;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.62rem;
+  font-weight: 600;
+  line-height: 1.2;
+  color: #e2725b;
+}
 
 /* Sorin supply / turn counter strip at the top of the goals column */
 .ff-game-state-strip {
@@ -824,28 +893,17 @@ select:focus {
   --sec-ink-soft: #7d4231;
 }
 
-/* The Crow — the sage disc it perches on */
-.ff-goal-section--crow {
-  --sec-field:    #cfe0cd;
-  --sec-card:     #ecf5ea;
-  --sec-edge:     #4f7a55;
-  --sec-ink:      #16261a;
-  --sec-ink-soft: #3f5c44;
-}
-
 /* ---- Everything inside a section flips to dark ink on the light field ---- */
 
 .ff-goal-section .ff-goal-stack,
-.ff-goal-section .ff-private-goal,
-.ff-goal-section .ff-crow-space {
+.ff-goal-section .ff-private-goal {
   background: var(--sec-card);
   border-color: var(--sec-edge);
   color: var(--sec-ink-soft);
 }
 
 .ff-goal-section .ff-goal-stack-name,
-.ff-goal-section .ff-goal-threshold,
-.ff-goal-section .ff-crow-line {
+.ff-goal-section .ff-goal-threshold {
   color: var(--sec-ink);
 }
 
@@ -905,10 +963,6 @@ select:focus {
 
 .ff-goal-section .ff-private-goal--met {
   border-color: #1b8f52;
-}
-
-.ff-goal-section .ff-crow-cost {
-  color: #9d2f18;
 }
 
 .ff-goal-section-head {
@@ -1134,32 +1188,6 @@ select:focus {
   border-color: #2fd07a;
 }
 
-/* Crow board space */
-.ff-crow-space {
-  background: var(--column-card, var(--bg-mid));
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: var(--spacing-sm) var(--spacing-md);
-  font-size: 0.8rem;
-}
-
-.ff-crow-space--held {
-  border-color: var(--copper);
-}
-
-.ff-crow-line {
-  color: var(--cream);
-  margin-bottom: 2px;
-}
-
-.ff-crow-cost {
-  color: #e2725b;
-}
-
-.ff-crow-free {
-  color: #6fe7a8;
-}
-
 /* Lucky Fish tracks — one 3/5/7 ladder PER PLAYER (R1), not one shared strip */
 .ff-fish-player-track {
   margin-bottom: var(--spacing-sm);
@@ -1212,6 +1240,21 @@ select:focus {
 .ff-fish-slot--taken {
   background: var(--bg-mid);
   opacity: 0.8;
+}
+
+/* A rung this player cannot reach, because they do not own the fish that would
+   sit on it. Struck through rather than hidden — the printed ladder is the same
+   for everyone and what changes is how far up it they can climb, so the row keeps
+   its width and the loss stays visible. Unreachable since BAL-17; kept so the
+   ladder stays honest if a player's fish count is ever variable again. */
+.ff-fish-slot--gone {
+  opacity: 0.45;
+  border-style: dashed;
+}
+
+.ff-fish-slot--gone .ff-fish-slot-cost {
+  color: var(--text-muted);
+  text-decoration: line-through;
 }
 
 .ff-fish-slot-cost {
@@ -2008,7 +2051,7 @@ select:focus {
   font-weight: 600;
 }
 
-/* The end-game arithmetic: chain length, chain bonus, +15 flag, Crow penalty */
+/* The end-game arithmetic: island group size, group bonus, +15 flag, goals binned */
 .ff-score-detail {
   flex: 1 1 auto;
   font-size: 0.72rem;
@@ -2426,6 +2469,13 @@ select:focus {
 .ff-fish-pip--spent {
   color: rgba(255, 255, 255, 0.92);
   border-color: rgba(0, 0, 0, 0.45);
+}
+
+/* A fish this player does not own. See .ff-fish-slot--gone. */
+.ff-fish-pip--gone {
+  opacity: 0.4;
+  border-style: dashed;
+  text-decoration: line-through;
 }
 
 .ff-fish-row-supply {
@@ -2874,6 +2924,16 @@ select:focus {
   color: var(--gold);
 }
 
+/* The second note on a two-part panel — currently the Private Goal panel's "bin a
+   card" block. Ruled off from the block above it, because the two options cost
+   completely different things (a side action against nothing at all) and a player
+   skim-reading one block would take the wrong one. */
+.ff-action-panel-note + .ff-action-panel-note {
+  margin-top: var(--spacing-sm);
+  padding-top: var(--spacing-sm);
+  border-top: 1px solid var(--border);
+}
+
 .ff-move-list {
   list-style: none;
   margin: 0 0 var(--spacing-sm) 0;
@@ -2942,6 +3002,24 @@ select:focus {
 
 .ff-panel-button--primary:hover:not(:disabled) {
   background: var(--copper);
+}
+
+/* BAL-17 (§7.2) — "Bin for 3c", the free discard, which sits beside the Claim
+   button on every private goal row. Deliberately quieter than the primary claim:
+   claiming scores the card and binning throws it away, so the destructive one
+   must not be the one the eye lands on. It stays visibly enabled when Claim is
+   dead, though, because a card you cannot meet is exactly the card to bin. */
+.ff-panel-button--discard {
+  font-size: 0.7rem;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border-style: dashed;
+  color: var(--text-muted);
+}
+
+.ff-panel-button--discard:hover:not(:disabled) {
+  border-style: solid;
+  border-color: var(--gold);
+  color: var(--cream);
 }
 
 .ff-panel-button:disabled {

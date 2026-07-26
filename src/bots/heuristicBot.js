@@ -14,7 +14,11 @@
  *   R3  one movement = a run of the mover's OWN bridges (any length, free), or
  *       a single hop over ONE opponent bridge (1 coin). Nothing else.
  *   R4  public goals award VP only - reward tiles are gone.
- *   R2  the Crow costs 4 VP on every take and needs 4+ VP to take at all.
+ *   BAL-19 the Lucky Fish side action does ONE thing again: spend a fish for an
+ *       extra main action. The catch-up job is a fifth MAIN action — take
+ *       PROSPERITY.coins and nothing else (§5.5). It costs the main action and
+ *       leaves the side action alone, so the bot may take the money AND still
+ *       claim a goal or spend a fish the same turn. §7.3 stays deleted outright.
  *   R1  Lucky Fish is priced off the player's own `fishPlaced`, not a track.
  *   R8  pagoda rewards are printed per tile, not flat coins by island size.
  *   B1/B2 a festival needs the island's minimum pagoda height AND at least as
@@ -22,15 +26,23 @@
  *       pieces, any owner; length is irrelevant and a second bridge alongside
  *       an existing one counts again (Dean, 26 July 2026).
  *   B4  no pagodas on starter islands.
+ *
+ * 26 July 2026: the Lucky Fish scorer had been here all along, but
+ * getValidActions() never offered the action, so neither bot could ever play one.
+ * With it on the menu it was rebuilt around what actually decides it - see
+ * planExtraMainActions(). scoreProsperity() is the same exercise for BAL-19's
+ * Prosperity, and inherits the rescue machinery the deleted fish sacrifice and
+ * private-goal bin were both built on.
  */
 
-import { getValidActions, getBridgeCells, getIslandMajority } from '../engine/game.js';
-import { getChainBonus, getLongestChain } from '../engine/scoring.js';
+import { getValidActions, getBridgeCells, getIslandPieceCounts,
+         prosperityPayout } from '../engine/game.js';
+import { getChainBonus, getIslandGroupSize } from '../engine/scoring.js';
 import { describeProgress } from '../engine/goal-conditions.js';
 import {
   FESTIVAL,
   ISLAND_SIZES,
-  CROW,
+  PROSPERITY,
   LUCKY_FISH_COSTS,
   STARTING_RESOURCES,
   MAX_BRIDGES_PER_CONNECTION,
@@ -63,8 +75,59 @@ const FESTIVAL_OVERHEAD = 1;
 const WORKER_VP = 1.5;
 /** Expected value of an unseen private goal card drawn from the deck. */
 const PRIVATE_GOAL_DRAW_VP = 3;
-/** Rough value of one extra main action (what Lucky Fish buys). */
-const EXTRA_MAIN_ACTION_VP = 3;
+/**
+ * Coin scarcity, for the actions that trade in coins by the handful (both halves
+ * of the Lucky Fish - see marginalCoinValue()). At or above the floor a coin is
+ * worth the flat COIN_VP; at nothing in the purse it is worth the multiplier
+ * times that.
+ *
+ * The floor is 4 because that is about the span of a bridge worth building on
+ * either board, so a player below it is a player who may not be able to build at
+ * all. The multiplier is 2, which puts a coin at 1 VP when broke.
+ */
+const COIN_SCARCITY_FLOOR = 4;
+const COIN_SCARCITY_MULTIPLIER = 2;
+/**
+ * What a rescue is worth ON TOP of the face value of the coins, to a player it
+ * actually rescues — one with no main action at all, for whom the coins buy back
+ * a turn rather than topping up a purse (see coinsBuyBackATurn()).
+ *
+ * This is the term that makes the discard STATE-DEPENDENT, and it has to be: a
+ * flat valuation would have the bot dump a card every game or never, and either
+ * way the measurement says nothing about the rule. BAL-17's whole claim is that
+ * the same action is obviously right for a stuck player holding a dead card and
+ * obviously wrong for a healthy one holding two live ones, so the scorer has to
+ * be able to tell those apart.
+ */
+const BROKE_TURN_VP = 3;
+/**
+ * What placing a fish costs beyond its coins: it puts your own price up (3 -> 5
+ * -> 7, R1) and the fish only comes back if a festival is later held somewhere
+ * you have a worker. Small, but enough that the bot does not fish away its purse
+ * on marginal second actions.
+ *
+ * Tuned on the head-to-head harness (one seat allowed to fish, the rest not, 50
+ * 3-player games): the fishing seat won 65% at 0, 78% at 1 and 66% at 3. Both
+ * ends lose the same way - at 0 it fishes away the coins its bridges needed, at 3
+ * it declines fish that would have paid.
+ */
+const FISH_SLOT_VP = 1;
+/**
+ * The surplus of one Lucky Fish spend at the reset price - what the extra main
+ * action is worth once its 3 coins and its slot cost are paid. Measured off the
+ * self-play harness, where a fish mostly buys a pagoda floor (7 of the 15 a game)
+ * worth 4-6 VP against a 3-coin, 1-slot outlay.
+ *
+ * This is the price tag on a fish as a HOLDING, which is what a festival's restock
+ * hands back (R1) - see fishRestockValue().
+ *
+ * Worth 4.6 percentage points of win rate on its own: measured over 240 3-player
+ * games across 5 seeds, the seat using the new side actions won 73.3% with this at
+ * 0 (the bot blind to the restock, as it was until 26 July 2026) and 81.6% at 2
+ * with the attendee penalty dropped. Do not raise it much: at 4 the bot starts
+ * chasing restocks over the board position that earns the VP.
+ */
+const FISH_OPTION_VP = 2;
 /**
  * Belt-and-braces only. This used to guard a real engine gap: holdFestival()
  * did not check pagoda.sorinCapped, so one island could host a festival every
@@ -81,7 +144,7 @@ const REPEAT_FESTIVAL_PENALTY = 30;
 const END_TURN_THRESHOLD = -1;
 /**
  * How much of a bridge's island-presence value a SECOND bridge of ours on the
- * same connection is worth. Not zero - it is a real extra piece for majority and
+ * same connection is worth. Not zero - it is a real extra piece and
  * it scores the island rate again at a festival - but a small fraction of the
  * first one: both bridges pay out in exactly the same worlds (a festival on one
  * of those two islands), whereas the same tokens spent on a new pair pay out in
@@ -92,7 +155,7 @@ const END_TURN_THRESHOLD = -1;
  * over 30 3-player games, the share of bridges built onto a connection the
  * builder already owned ran 12-13% before this change, 8% at weight 0.4 and 4%
  * at 0.15. Duplicates that survive at 0.15 are the ones with a second reason -
- * a majority swing, or a Hubs / Double Bridges goal. See scoreBridge().
+ * an extra festival payout, or a Hubs / Double Bridges goal. See scoreBridge().
  */
 const DUPLICATE_PRESENCE_WEIGHT = 0.15;
 /**
@@ -102,25 +165,137 @@ const DUPLICATE_PRESENCE_WEIGHT = 0.15;
  * connections it had already bought.
  */
 const BRIDGE_TOKEN_VP = 0.6;
+/**
+ * How many workers the bot will walk across a bridge as it builds it (§5.1). The
+ * engine sets no limit — every worker on either end may cross — but the value of
+ * the second one is nearly always negative anyway (it empties the island behind
+ * it), so this is a guard on the loop rather than a rule.
+ */
+const MAX_BRIDGE_CROSSINGS = 3;
 
 // One Main Action and one optional Side Action per turn.
-const MAIN_ACTION_TYPES = ['bridge', 'pagoda', 'festival', 'move3'];
+const MAIN_ACTION_TYPES = ['bridge', 'pagoda', 'festival', 'move3', 'prosperity'];
 const SIDE_ACTION_TYPES = [
   'completePublicGoal',
   'completePrivateGoal',
-  'crow',
-  'takeCrow',
-  'crowGoal',
   'luckyFish',
   'spendLuckyFish',
 ];
-
-const CROW_ACTION_TYPES = ['crow', 'takeCrow', 'crowGoal'];
-const LUCKY_FISH_ACTION_TYPES = ['luckyFish', 'spendLuckyFish'];
+/**
+ * BAL-19 deleted the game's only FREE action (BAL-17's private-goal bin). Take
+ * Coins replaced it and is a MAIN action, so it is gated by mainActionDone like
+ * every other one and needs no table of its own. The lists above are complete.
+ */
 
 // ---------------------------------------------------------------------------
 // Decision
 // ---------------------------------------------------------------------------
+
+/**
+ * MOVE 3 REPETITION GUARD
+ * -----------------------
+ * A player who is out of coins and whose reachable non-starter islands are all
+ * capped used to have exactly ONE legal action left: Move 3, because the §7.3
+ * catch-up action of the day was locked behind 4 VP they did not have. The bot
+ * then shuttled a worker A -> B -> A forever, because each individual hop looks
+ * fine in isolation — measured, one game in a hundred ran to the turn cap on 420
+ * consecutive Move 3s with both players on 0 points.
+ *
+ * This remembers the recent worker layouts each player has already produced and
+ * refuses a Move 3 that recreates one. It is keyed on the game state object in a
+ * WeakMap rather than stored on the state itself, so nothing is added to the
+ * JSON the undo system snapshots and no engine behaviour changes.
+ *
+ * NOTE: this stops the shuffling; it does NOT resolve the underlying position.
+ * BAL-17's discard is what gives that position a way out of itself — 3 coins for
+ * a card, once a turn, available to anyone still holding one — but a player with
+ * an empty hand has no valve at all, so this guard is still doing real work.
+ */
+const recentLayouts = new WeakMap();   // gameState -> Map<playerId, string[]>
+const LAYOUT_MEMORY = 6;               // how many of a player's own layouts to remember
+
+/** A compact, order-stable fingerprint of where this player's workers stand. */
+function workerLayoutKey(gameState, playerId) {
+  const parts = [];
+  for (const islandId of Object.keys(gameState.islands).sort()) {
+    const count = gameState.islands[islandId].workers[playerId] || 0;
+    if (count > 0) parts.push(`${islandId}:${count}`);
+  }
+  return parts.join(',');
+}
+
+/** What the layout WOULD be after these movements, without touching the state. */
+function layoutAfter(gameState, playerId, movements) {
+  const counts = {};
+  for (const islandId of Object.keys(gameState.islands)) {
+    const n = gameState.islands[islandId].workers[playerId] || 0;
+    if (n > 0) counts[islandId] = n;
+  }
+  for (const movement of movements || []) {
+    const path = movement && movement.path;
+    if (!Array.isArray(path) || path.length < 2) continue;
+    const from = path[0];
+    const to = path[path.length - 1];
+    counts[from] = (counts[from] || 0) - 1;
+    if (counts[from] <= 0) delete counts[from];
+    counts[to] = (counts[to] || 0) + 1;
+  }
+  return Object.keys(counts).sort().map(id => `${id}:${counts[id]}`).join(',');
+}
+
+function rememberLayout(gameState, playerId, key) {
+  let perPlayer = recentLayouts.get(gameState);
+  if (!perPlayer) {
+    perPlayer = new Map();
+    recentLayouts.set(gameState, perPlayer);
+  }
+  const history = perPlayer.get(playerId) || [];
+  history.push(key);
+  if (history.length > LAYOUT_MEMORY) history.shift();
+  perPlayer.set(playerId, history);
+}
+
+function isRepeatLayout(gameState, playerId, key) {
+  const perPlayer = recentLayouts.get(gameState);
+  if (!perPlayer) return false;
+  const history = perPlayer.get(playerId);
+  return Boolean(history && history.includes(key));
+}
+
+/**
+ * Would this action shuffle workers back into a layout this player has just
+ * been in (or leave them exactly where they are)?
+ *
+ * Exported because the guard has to live with whoever DRIVES the bot, not
+ * inside scoreAction(): the scorer is documented as a pure function and is used
+ * for diagnostics, so it must not carry memory. Any harness that picks actions
+ * by calling scoreAction() directly — the simulator's jitter and archetype bots
+ * do — needs to apply this itself, or it inherits the livelock.
+ */
+export function isPointlessMove3(gameState, playerId, action) {
+  if (!action || action.type !== 'move3') return false;
+  const key = layoutAfter(gameState, playerId, action.movements);
+  return key === workerLayoutKey(gameState, playerId) || isRepeatLayout(gameState, playerId, key);
+}
+
+/**
+ * Kept as a no-op export after BAL-19 deleted the game's only free action.
+ *
+ * Harnesses that rank actions by calling scoreAction() directly — the simulator's
+ * jitter and archetype bots — import this, and a free action may well come back;
+ * leaving the hook in place costs nothing and saves rediscovering that those
+ * drivers need it. Always false today: Prosperity is a main action, so it is
+ * gated by mainActionDone and competes on the same scale as every other one.
+ */
+export function isHarmfulFreeAction(/* action, score */) {
+  return false;
+}
+
+/** Record an action the driver actually played, so the guard above can see it. */
+export function noteChosenAction(gameState, playerId, action) {
+  if (!action || action.type !== 'move3') return;
+  rememberLayout(gameState, playerId, layoutAfter(gameState, playerId, action.movements));
+}
 
 export async function decideAction(gameState, playerId) {
   const actions = filterByTurnState(gameState, getValidActions(gameState, playerId));
@@ -129,26 +304,48 @@ export async function decideAction(gameState, playerId) {
     return { endTurn: true };
   }
 
-  let bestAction = null;
-  let bestScore = -Infinity;
-
+  const scoredActions = [];
   for (const action of actions) {
     const scored = scoreAction(gameState, action, playerId);
     // null = the bot cannot flesh the action out legally (no affordable bridge
     // route, no legal worker move); proposing it would just throw.
     if (!scored) continue;
+    scoredActions.push(scored);
+  }
 
-    if (scored.score > bestScore) {
-      bestScore = scored.score;
-      bestAction = scored.action;
+  // Best first, so dropping a repeat falls through to the next real option
+  // rather than to nothing.
+  scoredActions.sort((a, b) => b.score - a.score);
+
+  for (const scored of scoredActions) {
+    if (scored.score <= END_TURN_THRESHOLD) break;
+
+    // A FREE action is held to a STRICTER bar than everything else, and has to
+    // be: END_TURN_THRESHOLD is -1 because a main action worth -0.5 VP can still
+    // be the best use of a turn that has to be spent somehow. A free action is
+    // never in that position — nothing competes with it, so its zero point is
+    // exact, and playing one that scores below zero is a straight loss.
+    //
+    // BAL-19 left no free actions in the game, so this is a no-op today; the
+    // hook is kept because a free action may come back and every harness that
+    // drives the bot by calling scoreAction() directly needs it. See
+    // isHarmfulFreeAction().
+    if (isHarmfulFreeAction(scored.action, scored.score)) continue;
+
+    if (scored.action.type === 'move3') {
+      const key = layoutAfter(gameState, playerId, scored.action.movements);
+      // Shuffling back to a layout this player has just been in achieves
+      // nothing. Skip it and consider the next-best action instead.
+      if (key === workerLayoutKey(gameState, playerId) || isRepeatLayout(gameState, playerId, key)) {
+        continue;
+      }
+      rememberLayout(gameState, playerId, key);
     }
+
+    return scored.action;
   }
 
-  if (!bestAction || bestScore <= END_TURN_THRESHOLD) {
-    return { endTurn: true };
-  }
-
-  return bestAction;
+  return { endTurn: true };
 }
 
 export function getHeuristicAction(gameState, playerId) {
@@ -163,6 +360,12 @@ export function getHeuristicAction(gameState, playerId) {
  *
  * Exported so randomBot can use the same gate - there is nowhere shared to put
  * it without adding a file the engine does not know about.
+ *
+ * Note that this drops a main action once mainActionDone even when a Lucky Fish
+ * has paid for another one. That is deliberate: a bot's fish arrives with its
+ * extra action already attached (planLuckyFish()), so it never needs to come back
+ * for the entitlement, and honouring `pendingLuckyFishAction` here would be a
+ * second, unmetered route to the same free action.
  */
 export function filterByTurnState(gameState, actions) {
   const turnState = gameState.turnState || {};
@@ -189,6 +392,22 @@ export function filterByTurnState(gameState, actions) {
  * is the only practical way to tell a tuning problem from a rules problem.
  */
 export function scoreAction(gameState, action, playerId) {
+  const result = evaluateAction(gameState, action, playerId);
+  if (!result) return null;
+
+  // Small jitter so equal-scoring actions do not always resolve the same way.
+  return { score: result.score + Math.random() * 0.5, action: result.action };
+}
+
+/**
+ * scoreAction() without the jitter.
+ *
+ * Split out because planExtraMainActions() scores the four main actions against
+ * each other to decide what a Lucky Fish should buy, and that comparison is then
+ * scored AGAIN as the fish's own value. Jittering both would add noise twice and
+ * let a 0.5 VP wobble decide which action the fish paid for.
+ */
+function evaluateAction(gameState, action, playerId) {
   let result = null;
 
   switch (action.type) {
@@ -210,23 +429,18 @@ export function scoreAction(gameState, action, playerId) {
     case 'completePrivateGoal':
       result = scorePrivateGoal(gameState, action, playerId);
       break;
-    case 'crow':
-    case 'takeCrow':
-    case 'crowGoal':
-      result = scoreCrow(gameState, action, playerId);
-      break;
     case 'luckyFish':
     case 'spendLuckyFish':
       result = scoreLuckyFish(gameState, action, playerId);
+      break;
+    case 'prosperity':
+      result = scoreProsperity(gameState, action, playerId);
       break;
     default:
       return null;
   }
 
-  if (!result) return null;
-
-  // Small jitter so equal-scoring actions do not always resolve the same way.
-  return { score: result.score + Math.random() * 0.5, action: result.action };
+  return result || null;
 }
 
 /**
@@ -243,12 +457,8 @@ function scoreFestival(gameState, action, playerId) {
   // engine refuses is a failed action in the harness, so check independently.
   if (!festivalStructureReady(gameState, islandId)) return null;
 
-  // Should be unreachable - getValidActions() already applies the majority rule
-  // - but if the two ever disagree, make sure the bot loses the argument. The
-  // majority test is the ENGINE's getIslandMajority(), imported rather than
-  // re-derived, so the bot and the engine cannot drift on who may call it.
-  const majority = getIslandMajority(gameState, islandId);
-  if (!majority.leaders.includes(playerId)) return null;
+  // BAL-18 removed the majority requirement, so presence is the whole of the
+  // per-player half of §5.4: a worker of your own, standing here.
   if ((gameState.islands[islandId].workers[playerId] || 0) === 0) return null;
 
   const vp = islandVP(gameState, islandId);
@@ -266,20 +476,43 @@ function scoreFestival(gameState, action, playerId) {
 
   // What declining ACTUALLY costs. The old model charged the opponents' payout
   // in full against every festival, as though passing meant the island never
-  // scored. It does not: majority allows ties (§5.4), so on a contested island a
-  // rival with a worker there can usually call the very same festival next turn.
-  // Then they collect the opponents' VP anyway AND take the Firefly Bonus that
-  // would have been yours. Measured over 40 3-player games: of the festivals the
-  // bot passed over, 63% could have been called by a rival immediately.
+  // scored. It does not: any rival with a worker here can call the very same
+  // festival next turn. Then they collect the opponents' VP anyway AND take the
+  // Firefly Bonus that would have been yours. Measured over 40 3-player games:
+  // of the festivals the bot passed over, 63% could have been called by a rival
+  // immediately.
   //
   // So the penalty only applies to the extent that YOU are the one choosing
   // whether the island ever pays out. Sole possible caller: full weight. Rival
   // ready to take it: nearly none, because their VP is not yours to withhold.
-  const rivalCanCallToo = majority.leaders.some(
-    id => id !== playerId && (gameState.islands[islandId].workers[id] || 0) > 0
+  //
+  // BAL-18 makes this MORE common, not less: presence alone now qualifies, so
+  // every rival standing on the island is a caller-in-waiting. The old test
+  // asked for a rival among the piece leaders as well.
+  const rivalCanCallToo = gameState.players.some(
+    rival => rival.id !== playerId && (gameState.islands[islandId].workers[rival.id] || 0) > 0
   );
   const avoidable = rivalCanCallToo ? CONTESTED_VP_AVOIDABLE : 1;
   score -= theirs * vp * OPPONENT_VP_WEIGHT * avoidable;
+
+  // R1, step 2 of holdFestival(): EVERY player with a worker on the island takes
+  // their fish back out of the Palace and has their price reset to the first rung
+  // with them. The caller always qualifies - a festival needs a worker there - so
+  // a festival called while your fish are all spent hands you three fresh side
+  // actions at 3 coins each. This was missing entirely, which meant the bot could
+  // not see the cheapest restock in the game and treated a placed fish as gone.
+  //
+  // The attendees' restock is deliberately NOT charged against the festival, and
+  // that is not an oversight - it was implemented, measured and removed. The
+  // reasoning is the CONTESTED_VP_AVOIDABLE argument above, only stronger: the VP
+  // on this island is unique to this island, but a rival's fish come back at ANY
+  // festival they attend for the rest of the game, including ones they call
+  // themselves. Declining therefore withholds almost none of it, and charging it
+  // in full pushed the bot back towards the over-declining that
+  // CONTESTED_VP_AVOIDABLE exists to cure. Measured over 240 3-player games on 5
+  // seeds, the seat using these actions won 81.6% without the penalty and 77.9%
+  // with it.
+  score += fishRestockValue(gameState, playerId);
 
   score -= FESTIVAL_OVERHEAD;
 
@@ -319,15 +552,15 @@ function festivalStructureReady(gameState, islandId) {
 
 /**
  * Could this player hold a festival somewhere that has not been used already?
- * Mirrors the festival legality test in getValidActions(), including the new
- * height and bridge-count requirements.
+ * Mirrors the festival legality test in getValidActions(): the island's height
+ * and bridge-count requirements, plus a worker of this player's standing there.
+ * Since BAL-18 that is the whole test - there is no majority clause left.
  */
 function hasUncappedFestivalTarget(gameState, playerId) {
   for (const islandId in gameState.islands) {
     const islandState = gameState.islands[islandId];
     if ((islandState.workers[playerId] || 0) === 0) continue;
-    if (!festivalStructureReady(gameState, islandId)) continue;
-    if (getIslandMajority(gameState, islandId).leaders.includes(playerId)) return true;
+    if (festivalStructureReady(gameState, islandId)) return true;
   }
   return false;
 }
@@ -371,12 +604,16 @@ function scoreBridge(gameState, action, playerId) {
   const alreadyBridged = connectionIsBridged(gameState, connection.id);
 
   // Deferred value: what the chain bonus table pays before and after.
+  //
+  // BAL-15: this reads the largest connected GROUP, so joining two separate
+  // groups of our own now shows up here as the full merged size - which is the
+  // move the old longest-path measure could not see the value of.
   const probe = {
     ...gameState,
     bridges: [...gameState.bridges, { id: 'probe', connectionId: connection.id, ownerId: playerId, cells: [] }],
   };
-  const chainBefore = getLongestChain(gameState, playerId);
-  const chainAfter = getLongestChain(probe, playerId);
+  const chainBefore = getIslandGroupSize(gameState, playerId);
+  const chainAfter = getIslandGroupSize(probe, playerId);
 
   // Smoothed, NOT the raw table delta. The printed table only steps on even
   // lengths (4/6/8/10/12/14), so a raw delta paid 0 for every second
@@ -389,13 +626,13 @@ function scoreBridge(gameState, action, playerId) {
   if (chainAfter > chainBefore) {
     const rivalBest = gameState.players
       .filter(p => p.id !== playerId)
-      .reduce((max, p) => Math.max(max, getLongestChain(gameState, p.id)), 0);
+      .reduce((max, p) => Math.max(max, getIslandGroupSize(gameState, p.id)), 0);
     // Progress towards the +15 VP for the longest chain overall.
     score += chainAfter > rivalBest ? 3 : 1;
   }
 
-  // The bridge is a piece on BOTH islands: it counts towards majority at either
-  // end and scores the island's rate at any festival held there. A duplicate of
+  // The bridge is a piece on BOTH islands: it scores the island's rate at any
+  // festival held at either end. A duplicate of
   // ours earns this too - it really is another piece - but discounted, because
   // it pays out only in the same worlds the first one already covers.
   const presenceWeight = duplicateOfMine ? DUPLICATE_PRESENCE_WEIGHT : 1;
@@ -446,9 +683,86 @@ function scoreBridge(gameState, action, playerId) {
     }
   }
 
-  // Pass the cells through so buildBridge() charges for and occupies exactly
-  // the lane that was scored.
-  return { score, action: { ...action, cells } };
+  // §5.1: building a bridge lets your workers walk across it there and then, for
+  // nothing, as part of the build. Both bots ignored this outright — every bridge
+  // either bot has ever built was handed to the engine with an empty movement
+  // list — so a bot that bridged onto a fresh island then had to spend a WHOLE
+  // Move 3 next turn walking onto the island it had just paid to connect. That is
+  // the single reason Move 3 looked like the best action so often: the free
+  // movement that should have made it unnecessary was being thrown away.
+  const crossing = planBridgeCrossings(gameState, playerId, connection);
+  score += crossing.value;
+
+  // Pass the cells AND the crossings through, so buildBridge() charges for
+  // exactly the lane that was scored and moves exactly the workers that were.
+  return {
+    score,
+    action: { ...action, cells, workerMovements: crossing.movements },
+  };
+}
+
+/**
+ * Which of our workers should walk across a bridge we are about to build (§5.1).
+ *
+ * The movement is free and does not touch the Move 3 action, so the only question
+ * is whether each worker is worth more on the far island than where it stands.
+ * That is exactly the question scoreWorkerStep() answers for Move 3, so it is
+ * asked here too rather than re-derived — one valuation of "a worker over there",
+ * used by both routes.
+ *
+ * Greedy over an overlay, like planWorkerMoves(): take the best crossing, apply
+ * it, look again. Unlike Move 3 there is no "always plan the first one" — a
+ * bridge is worth building on its own and a crossing that scores nothing simply
+ * does not happen.
+ *
+ * DUPLICATES ENGINE RULE (worker cap). planBridgeWorkerMovements() does NOT check
+ * the destination's cap, so the engine would accept a crossing that overfills an
+ * island. The bot declines to exploit that; see hasRoomForWorker().
+ */
+function planBridgeCrossings(gameState, playerId, connection) {
+  // The network is built as though the bridge already exists, so a worker that
+  // crosses is credited with what it can reach onward from the far side.
+  const network = buildMovementNetwork(gameState, playerId, connection.id);
+
+  const workers = {};
+  for (const islandId in gameState.islands) {
+    workers[islandId] = { ...gameState.islands[islandId].workers };
+  }
+
+  const ends = [
+    { from: connection.from, to: connection.to },
+    { from: connection.to, to: connection.from },
+  ];
+
+  const movements = [];
+  let value = 0;
+
+  // At most one crossing per worker standing at either end. In practice it stops
+  // after one or two: scoreWorkerStep() charges for walking an island empty.
+  for (let i = 0; i < MAX_BRIDGE_CROSSINGS; i++) {
+    let best = null;
+
+    for (const end of ends) {
+      if ((workers[end.from][playerId] || 0) <= 0) continue;
+      if (!hasRoomForWorker(gameState, workers, end.to)) continue;
+
+      const option = { to: end.to, path: [end.from, end.to], toll: 0, tollOwner: null };
+      const stepValue = scoreWorkerStep(gameState, playerId, network, workers, end.from, option);
+
+      if (!best || stepValue > best.value) {
+        best = { from: end.from, to: end.to, value: stepValue };
+      }
+    }
+
+    if (!best || best.value <= 0) break;
+
+    workers[best.from][playerId] -= 1;
+    workers[best.to][playerId] = (workers[best.to][playerId] || 0) + 1;
+    movements.push({ from: best.from, to: best.to });
+    value += best.value;
+  }
+
+  return { movements, value };
 }
 
 /**
@@ -532,7 +846,7 @@ function festivalUnlockValue(gameState, islandId, connectionId) {
 
 /**
  * Build a Pagoda.
- * A floor is a permanent piece for majority, scores the island's rate at any
+ * A floor is a permanent piece that scores the island's rate at any
  * festival, pays the tile's printed reward (R8), and feeds the Empire and Tower
  * goals. Since B1 it is also a PREREQUISITE for a festival on the island - and
  * since B2 an over-tall pagoda on a thinly bridged island locks that festival
@@ -560,11 +874,12 @@ function scorePagoda(gameState, action, playerId) {
   // goal card - so it differs island by island rather than by size.
   score += pagodaRewardVP(islandState.tile && islandState.tile.reward);
 
-  // Majority pressure - the floor may be what unlocks a festival here later.
-  const pieces = countIslandPieces(gameState, islandId);
-  const mine = pieces[playerId] || 0;
-  const best = Object.values(pieces).reduce((max, n) => Math.max(max, n), 0);
-  if (mine + 1 >= best) score += 2;
+  // BAL-18 deleted the +2 "majority pressure" bonus that used to sit here. It
+  // paid a floor for pulling this player level with the piece leader, which was
+  // worth something only while leading on pieces was a festival requirement.
+  // With that rule gone the term scored nothing real - the floor's actual value
+  // is the island rate above, the reward, the goals below and the eligibility
+  // arithmetic that follows.
 
   // B1/B2: where does this floor leave the island's festival eligibility?
   if (sizeInfo) {
@@ -583,8 +898,8 @@ function scorePagoda(gameState, action, playerId) {
 
     if (!canEverHost) {
       // No festival to protect and none to chase. Floors here still pay through
-      // the Empire and Tower goals below, and still count for majority, so this
-      // is neither encouraged nor blocked - just left to the goal terms.
+      // the Empire and Tower goals below, so this is neither encouraged nor
+      // blocked - just left to the goal terms.
     } else if (height + 1 > capacity) {
       // PERMANENT, and it kills a festival that was genuinely available. The
       // pagoda would stand taller than the island could ever carry in bridges,
@@ -672,108 +987,477 @@ function scorePrivateGoal(gameState, action, playerId) {
 }
 
 /**
- * Take the Crow (R2).
- * Every take costs 4 VP - there is no "already paid, now free" any more - and
- * you may not take it at all below 4 VP. Against that: 2 coins at the start of
- * each of your turns while you hold it, and -10 VP if you are still holding it
- * when the game ends. There is no buyback; the only way out is for somebody
- * else to take it.
+ * TAKE COINS (BAL-19, §5.5) — the rescue valve, and the fifth main action.
+ *
+ * Six mechanisms have now been measured for the job of un-sticking a player with
+ * no coins and no legal build (BAL-10 to BAL-17), and the first five failed the
+ * same way: 100% of players used them, every game, so they were a tax rather than
+ * a decision. The sixth — binning a private goal — failed differently: it was a
+ * FREE action, so it cost nothing but the card and became the standard opening,
+ * with four cards binned for every one completed.
+ *
+ * Prosperity costs the whole MAIN ACTION, and that is what makes it a decision:
+ * it is not competing with nothing, it is competing with a bridge, a pagoda, a
+ * festival and a Move 3. So this scorer does NOT subtract anything for the turn
+ * given up — scoreAction() ranks all five together and the best one wins.
+ *
+ * Two terms, each a question about this player's position:
+ *
+ *   what the coins are worth   scarcity-priced coin by coin, and worth NOTHING
+ *                              once the purse already exceeds what the player
+ *                              can spend before the game ends.
+ *   does it rescue a turn      the premium that lifts the whole thing over the
+ *                              line for a player with no legal main action, asked
+ *                              of the engine rather than estimated.
+ *
+ * THE CALIBRATION THAT MATTERS: a player with a good bridge or festival on the
+ * table should score those ABOVE this. If the bot takes the money every game
+ * regardless of position, this scorer is wrong; fix it before concluding the rule
+ * is wrong. That exact mistake has already cost this project two rounds of work.
  */
-export function canTakeCrow(gameState, playerId) {
-  const player = gameState.players[playerId];
-  if (!player) return false;
-  if (gameState.crowHolder === playerId) return false;   // already ours
-  return player.score >= CROW.entryRequirement;          // R2 entry requirement
-}
 
-function scoreCrow(gameState, action, playerId) {
-  if (!canTakeCrow(gameState, playerId)) return null;
+/**
+ * How many coins a player realistically converts into board position per turn
+ * of their own. A bridge span is 3-4 coins every couple of turns, a fish 3-5 —
+ * so a purse well beyond `turns x this` is money that will still be sitting
+ * there when the game ends, and the bot should not pay for more of it.
+ */
+const COINS_SPENDABLE_PER_TURN = 2;
 
-  const turnsHeld = estimateRemainingTurns(gameState);
-  // Income starts on the turn AFTER the take (endTurn() pays the incoming
-  // player), so the turn you take it you collect nothing.
-  const income = CROW.incomePerTurn * COIN_VP * Math.max(0, turnsHeld - 1);
-  // Roughly even odds somebody takes it back off us before the end.
-  const risk = CROW.endGamePenalty * 0.5;
+/**
+ * Odds a player completes a private goal they have made NO progress on at all,
+ * and the extra odds the progress bar buys them.
+ *
+ * ANCHORED ON THE CARD AUDIT, and it has to be: 58.2% of all card-holdings are
+ * completed over 600 games (private-goal-audit.md), so a scorer whose average
+ * card is worth much less than 0.58 x its face value will bin cards this deck
+ * would in fact have completed.
+ *
+ * The floor is high on purpose. A card showing NO progress is not a card in
+ * trouble: a large part of this deck flips late and all at once — "have 10 coins",
+ * "call a festival with 3+ opponents present", "all of your fish in the Palace" —
+ * so `current / required` reads 0 right up until it reads 1. The progress bar is
+ * worth something, but much less than the base rate is.
+ *
+ * These two numbers were 0.2 / 0.55 for one measured round, and that landed the
+ * average card near 0.35 of face. The bot then binned 2.66 cards per player per
+ * game — more than half of every card it ever held, against a deck that completes
+ * 58% of them. Do not lower them again without re-reading that audit.
+ */
+const GOAL_ODDS_FLOOR = 0.45;
+const GOAL_ODDS_FROM_PROGRESS = 0.4;
+/**
+ * Turns of this player's own needed before an UNMET card is worth its full odds.
+ * A card two turns from the end of the game is nearly dead however close it is:
+ * finishing it needs board changes AND the side action to claim it.
+ */
+const GOAL_HORIZON_TURNS = 4;
 
-  // R7 sends a `recruit2` bonus to a START island. The workers are no longer
-  // lost to a headless bot (autoPlaceOwedRecruits() seats them), but the coins
-  // are still the simpler half to value, so the choice stays coins.
-  return {
-    score: -CROW.takeCost + income - risk,
-    action: { ...action, bonusChoice: action.bonusChoice || 'coins3' },
-  };
+/**
+ * How far along a condition is, as 0-1, off the engine's own progress reporter.
+ *
+ * describeProgress() is used rather than a re-derivation because the bot must not
+ * hold a second opinion about what a card needs — it already imports it for
+ * goalPressure(). For per-island cards (`onIslands` > 1) the honest fraction is
+ * how many islands qualify, not how high the best one is.
+ */
+function goalProgressFraction(gameState, playerId, condition) {
+  if (!condition) return 0;
+  if (condition.metric === 'unimplemented') return 0;
+
+  const progress = describeProgress(gameState, playerId, condition);
+  if (progress.met) return 1;
+
+  if ((progress.onIslands || 1) > 1) {
+    return Math.max(0, Math.min(1, (progress.islandsMeeting || 0) / progress.onIslands));
+  }
+
+  const required = progress.required;
+  if (typeof required !== 'number' || required <= 0) return 0;
+  return Math.max(0, Math.min(1, (progress.current || 0) / required));
 }
 
 /**
- * How many more turns this player is likely to get. The Sorin supply is the
- * game clock - one leaves per festival - so it is the best cheap proxy.
+ * What one private goal card in hand is worth to THIS player, in VP.
+ *
+ * A card whose condition is met right now is worth its full face value — the bot
+ * can claim it as its very next side action, so discarding it is simply throwing
+ * the VP away. Everything else is odds times face value, damped by the turns
+ * left to bring it in.
+ *
+ * An `unimplemented` condition can never be claimed (goal-conditions.js refuses
+ * it deliberately), so such a card is worth exactly nothing and is the first
+ * thing that should go.
  */
+function privateGoalValue(gameState, playerId, goal) {
+  if (!goal) return 0;
+  const vp = goal.vp || 0;
+  if (vp === 0) return 0;
+  if (goal.condition && goal.condition.metric === 'unimplemented') return 0;
+
+  const fraction = goalProgressFraction(gameState, playerId, goal.condition);
+  if (fraction >= 1) return vp;                       // claimable now
+
+  const horizon = Math.max(0, Math.min(
+    1,
+    estimateRemainingTurns(gameState) / GOAL_HORIZON_TURNS
+  ));
+
+  return vp * (GOAL_ODDS_FLOOR + GOAL_ODDS_FROM_PROGRESS * fraction) * horizon;
+}
+
+/**
+ * What Prosperity pays THIS player, priced one coin at a time.
+ *
+ * The payout is asked of the engine rather than read off PROSPERITY.coins: with
+ * the ramp term live it depends on how many pagoda tops this player owns, and a
+ * bot pricing the flat figure would undervalue it for exactly the developed
+ * player the ramp is aimed at.
+ *
+ * Two corrections to a flat `coins x COIN_VP`, and the decision turns on both:
+ *   - the scarcity curve is steepest at the bottom, so a handful paid to a broke
+ *     player is worth more than the same handful paid to a comfortable one, but
+ *     not the broke rate all the way up — the purse stops being thin part-way in.
+ *   - coins the player will never get to spend are worth zero. Without this the
+ *     action reads as free money to a player sitting on a pile in the last two
+ *     turns, which is exactly the position it should be obviously wrong in.
+ *
+ * The purse is mutated and restored in a `finally`, the way the rescue probe
+ * below does: a scorer that left a player richer would be a silent cheat.
+ */
+function prosperityValue(gameState, playerId) {
+  const player = gameState.players[playerId];
+  if (!player) return 0;
+
+  const capacity = estimateRemainingTurns(gameState) * COINS_SPENDABLE_PER_TURN;
+  const purse = player.coins;
+  let value = 0;
+
+  try {
+    for (let i = 0; i < prosperityPayout(gameState, playerId); i++) {
+      if (player.coins >= capacity) break;   // saturated — more coins buy nothing
+      value += marginalCoinValue(gameState, playerId);
+      player.coins += 1;
+    }
+  } finally {
+    player.coins = purse;
+  }
+
+  return value;
+}
+
+/**
+ * Would PROSPERITY.coins hand this player a turn they do not otherwise have?
+ *
+ * This is the whole case for the rescue, so it is ASKED rather than estimated: if
+ * the player has no main action at all, the coins are put in their purse, the
+ * engine is asked again, and the purse is put back. Anything cheaper is a proxy
+ * that gets the position wrong in both directions —
+ *
+ *   - a coins-in-hand threshold says a player on 4 coins is fine, when the
+ *     cheapest remaining bridge span costs 7. Measured: exactly the position two
+ *     of 300 two-player games sat in for 400 turns.
+ *   - reading it AFTER the main action counts a player who has just had a
+ *     perfectly good turn and spent down.
+ *
+ * Only the second half is expensive, and it only runs for a player the engine
+ * has already offered nothing to — a few percent of turns.
+ *
+ * Inherited from BAL-13's fish sacrifice, where it was the single best signal for
+ * "is this player actually stuck?". Repointed twice since, now at Prosperity.
+ */
+function coinsBuyBackATurn(gameState, playerId, coins) {
+  const player = gameState.players[playerId];
+  if (!player) return false;
+
+  // A player who has already acted this turn was not stopped from acting.
+  if (gameState.turnState && gameState.turnState.mainActionDone) return false;
+
+  const canAct = actions => actions.some(
+    a => a.type === 'bridge' || a.type === 'pagoda' || a.type === 'festival'
+  );
+
+  if (canAct(getValidActions(gameState, playerId))) return false;
+
+  const purse = player.coins;
+  try {
+    player.coins = purse + coins;
+    return canAct(getValidActions(gameState, playerId));
+  } finally {
+    player.coins = purse;
+  }
+}
+
+function scoreProsperity(gameState, action, playerId) {
+  const player = gameState.players[playerId];
+  if (!player) return null;
+
+  // Mirror the engine's gate so the bot never proposes what it would refuse. A
+  // pending Lucky Fish action is excluded there too — a fish buys a Bridge,
+  // Pagoda or Festival only.
+  const turnState = gameState.turnState || {};
+  if (turnState.mainActionDone || turnState.pendingLuckyFishAction) return null;
+
+  // No subtraction for the main action given up: this IS the main action, so it
+  // competes against bridge / pagoda / festival / move3 on the same VP scale and
+  // the best of them wins. Subtracting the alternative here would double-count
+  // the cost and the bot would never take the money even when frozen.
+  const value = prosperityValue(gameState, playerId)
+    + (coinsBuyBackATurn(gameState, playerId, prosperityPayout(gameState, playerId))
+        ? BROKE_TURN_VP : 0);
+
+  return { score: value, action };
+}
+
+/**
+ * What a festival's fish restock is worth to one player, in VP (R1).
+ *
+ * Attending a festival sets `fish` back to that player's own `fishMax` AND
+ * `fishPlaced` back to 0, so it both refills the supply and puts the price back
+ * on the 3-coin rung. That makes
+ * a festival the only way a fish ever returns, and it is why a spent fish is not
+ * simply gone.
+ *
+ * Two things bound what the restock is actually worth, and both are applied here
+ * rather than assumed:
+ *
+ *   - a fish is THE side action of a turn, so at most one can be spent per turn -
+ *     three fish are no use with two turns left;
+ *   - each costs coins off the 3/5/7 ladder, so a player who cannot pay 3+5 has no
+ *     use for a second fish however many turns remain. Current coins are a
+ *     conservative budget (income will arrive), which is the right way to be wrong
+ *     about a term that is added to every festival.
+ *
+ * FISH_OPTION_VP is the surplus of one fish spend AT THE RESET PRICE, so the
+ * price reset is already inside it and is deliberately not charged again.
+ */
+function fishRestockValue(gameState, playerId) {
+  const player = gameState.players[playerId];
+  if (!player) return 0;
+
+  const fishMax = player.fishMax ?? STARTING_RESOURCES.fish;
+  const regained = Math.max(0, fishMax - (player.fish || 0));
+  if (regained === 0) return 0;                 // nothing in the Palace to get back
+
+  let budget = player.coins || 0;
+  let affordable = 0;
+  for (let rung = 0; rung < regained && rung < LUCKY_FISH_COSTS.length; rung++) {
+    if (budget < LUCKY_FISH_COSTS[rung]) break;
+    budget -= LUCKY_FISH_COSTS[rung];
+    affordable++;
+  }
+
+  const usable = Math.min(regained, affordable, estimateRemainingTurns(gameState));
+  return usable * FISH_OPTION_VP;
+}
+
+/**
+ * What one coin is worth to THIS player right now, in VP.
+ *
+ * COIN_VP is the flat rate - what a coin is worth on average across a game - and
+ * it is the right number for pricing a bridge span against the VP that bridge
+ * earns. It is the wrong number for the two actions that BUY coins or spend a
+ * pile of them at once, because a coin is worth far more when the purse is what
+ * is stopping the player acting: a bridge costs a coin a cell and
+ * getValidActions() simply withholds the ones that cannot be paid for, so a bot
+ * on no coins with a pile of bridge tokens has no build action at all.
+ *
+ * Used by the two halves of the Lucky Fish only. The rest of the scorers are
+ * left on the flat rate, so this changes what the bot pays FOR coins without
+ * disturbing anything it was already spending them on.
+ */
+function marginalCoinValue(gameState, playerId) {
+  const player = gameState.players[playerId];
+  if (!player) return COIN_VP;
+
+  // Nothing left to build with, so coins buy only tolls and fish however few of
+  // them there are. No scarcity premium.
+  if ((player.bridgeTokensRemaining || 0) <= 0) return COIN_VP;
+
+  const coins = Math.max(0, player.coins || 0);
+  const thin = Math.max(0, (COIN_SCARCITY_FLOOR - coins) / COIN_SCARCITY_FLOOR);
+  return COIN_VP * (1 + thin * (COIN_SCARCITY_MULTIPLIER - 1));
+}
+
+/**
+ * How many more turns of their OWN this player is likely to get.
+ *
+ * This used to read the Sorin supply alone, scaled by 2, and it was wrong twice
+ * over. It put a fresh 3-player game five turns from the end, when the real
+ * figure is nearer twenty; and because festivals are rare (about five a game off
+ * a supply of eight) it barely moved as the game went on, so a take on turn 50
+ * was priced with as much income ahead of it as a take on turn 2. Both errors
+ * landed on the per-turn income of the old §7.3 side action, which was then the
+ * only caller; BAL-13 deleted both. The callers now are fishRestockValue() and
+ * BAL-17's discard, where the questions are "how many more fish could I actually
+ * spend?" and "have I time to finish this card, and to spend these coins?" — the
+ * same question with the answer that matters.
+ *
+ * §8 ends the game on the FIRST of three triggers, so the honest horizon is the
+ * nearest of the three clocks. Each rate below is measured off the seeded
+ * self-play harness (40 3-player games, ~55 turns each, ~18 turns per seat):
+ *
+ *   pagoda   a player places a floor about every second turn of their own, and
+ *            the game ends when the FASTEST builder runs out (26 floors a game
+ *            across 3 seats). Counted in the asking player's own turns.
+ *   sorin    one token per festival, ~5 festivals in ~55 turns of play.
+ *   goals    ~13 of the 24 public goal cards are claimed in the same 55 turns.
+ *
+ * The last two are consumed by every player at once, so they are stated in total
+ * turns and divided by the seat count; the pagoda clock is one player's own floors
+ * going down at their own rate, so it already is in own turns.
+ */
+const OWN_TURNS_PER_PAGODA_FLOOR = 2;
+const TURNS_PER_SORIN_TOKEN = 11;
+const TURNS_PER_GOAL_CARD = 4;
+
 function estimateRemainingTurns(gameState) {
   const players = Math.max(1, gameState.players.length);
-  const sorin = Math.max(0, gameState.sorinSupply || 0);
-  return Math.max(1, Math.round((sorin * 2) / players));
+
+  const floorsLeft = gameState.players.reduce(
+    (fewest, p) => Math.min(fewest, p.pagodaFloorsRemaining || 0),
+    Infinity
+  );
+  const floorTurns = floorsLeft * OWN_TURNS_PER_PAGODA_FLOOR;
+
+  const sorinTurns =
+    (Math.max(0, gameState.sorinSupply || 0) * TURNS_PER_SORIN_TOKEN) / players;
+
+  const cardsLeft = (gameState.publicGoalStacks || []).reduce(
+    (n, stack) => n + ((stack.cards && stack.cards.length) || 0),
+    0
+  );
+  const goalTurns = (cardsLeft * TURNS_PER_GOAL_CARD) / players;
+
+  return Math.max(1, Math.round(Math.min(floorTurns, sorinTurns, goalTurns)));
 }
 
 /**
  * Lucky Fish (R1, B8).
  * The price is read off THIS player's own fishPlaced (3 / 5 / 7), not a shared
  * board track, and all four main actions - Move 3 included - are legal targets.
+ *
+ * The plan carries the extra main action FLESHED OUT, not just its type, because
+ * the fish and the action it pays for have to be applied together: spendLuckyFish()
+ * only pays and records the entitlement, and an entitlement left standing is
+ * honoured again and again (the engine never clears it - see the `luckyFish` case
+ * in main.js executeAction()). One action in, one action out.
  */
 export function planLuckyFish(gameState, playerId) {
   const player = gameState.players[playerId];
   if (!player) return null;
 
   const placed = player.fishPlaced || 0;
-  if (placed >= LUCKY_FISH_COSTS.length) return null;   // all 3 already in the Palace
+  if (placed >= LUCKY_FISH_COSTS.length) return null;   // all of them already in the Palace
   if ((player.fish || 0) <= 0) return null;
 
   const cost = LUCKY_FISH_COSTS[placed];
   if (player.coins < cost) return null;
 
-  const extraMainAction = bestExtraMainAction(gameState, playerId);
-  if (!extraMainAction) return null;
+  const options = planExtraMainActions(gameState, playerId, cost);
+  if (options.length === 0) return null;
 
-  return { cost, extraMainAction };
-}
-
-function scoreLuckyFish(gameState, action, playerId) {
-  const plan = planLuckyFish(gameState, playerId);
-  if (!plan) return null;
-
+  const best = options[0];
   return {
-    score: EXTRA_MAIN_ACTION_VP - plan.cost * COIN_VP,
-    action: { ...action, extraMainAction: action.extraMainAction || plan.extraMainAction },
+    cost,
+    extraMainAction: best.type,
+    extraAction: best.action,
+    extraValue: best.score,
   };
 }
 
 /**
- * Which main action the extra Lucky Fish action should buy. B8 puts Move 3 back
- * on the list, so all four are candidates; pick whichever the bot could still
- * flesh out into something legal on the current board.
+ * Every main action the player could take if their main action were still
+ * unspent, fleshed out and scored, best first: [{ type, score, action }, ...].
+ *
+ * `luckyFishCost` is the price of the fish buying this action, and passing it
+ * non-zero means "this is being bought with a Lucky Fish" - the only reason
+ * anybody has an extra main action. The probe then spends BOTH the coins and the
+ * fish, because each changes what the scorers see:
+ *
+ *   coins  or the planner picks a 3-cell bridge with 5 coins in hand and the
+ *          engine refuses it two coins short, having already eaten the fish;
+ *   fish   or a festival candidate is scored as restocking one fish fewer than it
+ *          really would (R1 refills to 3 from wherever the placed fish left the
+ *          supply) - see fishRestockValue().
+ *
+ * Exported so randomBot can pick uniformly from the same fleshed-out candidates.
  */
-function bestExtraMainAction(gameState, playerId) {
-  const player = gameState.players[playerId];
+export function planExtraMainActions(gameState, playerId, luckyFishCost = 0) {
+  // A probe rather than the real state: mainActionDone is what hides the four
+  // main actions from getValidActions() at the point the fish is being weighed
+  // up, since by then the bot has almost always taken its own main action.
+  // Everything below is read-only, so the probe shares the board, the islands
+  // and the bridges by reference and only replaces what it changes.
+  const spendsFish = luckyFishCost > 0;
+  const probe = {
+    ...gameState,
+    players: gameState.players.map(p => (p.id === playerId
+      ? {
+        ...p,
+        coins: Math.max(0, p.coins - luckyFishCost),
+        fish: Math.max(0, (p.fish || 0) - (spendsFish ? 1 : 0)),
+        fishPlaced: (p.fishPlaced || 0) + (spendsFish ? 1 : 0),
+      }
+      : p)),
+    turnState: {
+      ...(gameState.turnState || {}),
+      mainActionDone: false,
+      pendingLuckyFishAction: null,
+    },
+  };
 
-  for (const islandId in gameState.islands) {
-    const islandState = gameState.islands[islandId];
-    if ((islandState.workers[playerId] || 0) === 0) continue;
-    if (festivalStructureReady(gameState, islandId) &&
-        getIslandMajority(gameState, islandId).leaders.includes(playerId)) {
-      return 'festival';
-    }
+  const options = [];
+
+  for (const action of getValidActions(probe, playerId)) {
+    // Main actions only - which is also what stops this recursing back into the
+    // fish through evaluateAction().
+    if (!MAIN_ACTION_TYPES.includes(action.type)) continue;
+
+    const scored = evaluateAction(probe, action, playerId);
+    if (!scored) continue;
+
+    options.push({ type: action.type, score: scored.score, action: scored.action });
   }
 
-  for (const islandId in gameState.islands) {
-    const islandState = gameState.islands[islandId];
-    if ((islandState.workers[playerId] || 0) === 0) continue;
-    if (islandState.isStarter || islandState.pagoda.sorinCapped) continue;
-    if (islandState.pagoda.floors.length >= 5) continue;
-    if (player.pagodaFloorsRemaining > 0) return 'pagoda';
-  }
+  return options.sort((a, b) => b.score - a.score);
+}
 
-  if (planWorkerMoves(gameState, playerId)) return 'move3';
-  return 'bridge';
+/**
+ * A fish is worth exactly what the action it buys is worth, less what it costs.
+ *
+ * This used to be a flat EXTRA_MAIN_ACTION_VP guess, which was both too generous
+ * for a fish that buys a third bridge and far too mean for one that buys a
+ * 20 VP festival. Scoring the actual action means the bot spends fish on the
+ * turns where the board has two good moves on it and sits on them otherwise.
+ */
+function scoreLuckyFish(gameState, action, playerId) {
+  const plan = planLuckyFish(gameState, playerId);
+  if (!plan) return null;
+
+  // FISH_SLOT_VP prices "and now the fish is in the Palace until a festival gives
+  // it back". A fish that buys a FESTIVAL does not owe that: holding a festival
+  // needs a worker on the island, and R1 hands every worker's owner their fish
+  // straight back, so the fish it was paid with returns in the same action. The
+  // coins are the whole cost in that case.
+  const returnsImmediately = plan.extraMainAction === 'festival';
+
+  // Note the ordering this produces, which is the point: the fish can never
+  // out-score the free main action that buys the SAME move (that one is not
+  // paying the coins), so the bot always takes its own main action first and
+  // only then reaches for a fish to buy the next-best thing.
+  const score = plan.extraValue
+    - plan.cost * marginalCoinValue(gameState, playerId)
+    - (returnsImmediately ? 0 : FISH_SLOT_VP);
+
+  return {
+    score,
+    action: {
+      ...action,
+      extraMainAction: action.extraMainAction || plan.extraMainAction,
+      extraAction: action.extraAction || plan.extraAction,
+    },
+  };
 }
 
 /**
@@ -997,11 +1681,24 @@ function scoreWorkerStep(gameState, playerId, network, workers, from, option) {
     // an island that already satisfies both is a far better place to stand than
     // a bare one of the same size.
     if (festivalStructureReady(gameState, to)) {
-      value += 1.5;
-      const pieces = countIslandPieces(gameState, to);
-      const mine = pieces[playerId] || 0;
-      const best = Object.values(pieces).reduce((max, n) => Math.max(max, n), 0);
-      if (mine + 1 >= best) value += 1.5;
+      // BAL-18: a worker landing on a ready island can CALL the festival, full
+      // stop - the second +1.5 used to be conditional on the move also winning
+      // the piece count, which was the old fourth requirement. That condition is
+      // gone, so the bonus is unconditional rather than deleted: the case it
+      // used to pay for is now every case.
+      value += 3;
+
+      // R1: a worker standing here when the festival fires takes this player's
+      // fish back out of the Palace - and it does not matter WHO calls it, so
+      // this is worth having even on an island a rival is about to take. Charged
+      // at the odds a festival happens at all, like the island's VP above.
+      //
+      // This is the largest of the three fish terms by a distance, because it is
+      // the only one that changes what the bot DOES rather than which of two
+      // festivals it prefers: it sends workers to stand on ripe islands before
+      // the festival lands. Over 120 3-player games on 3 seeds the seat using the
+      // new side actions won 65% without this line and 80% with it.
+      value += fishRestockValue(gameState, playerId) * FESTIVAL_ODDS;
     }
 
     // Spreading out opens new islands to build on, and Diversity goals count
@@ -1146,7 +1843,7 @@ function getBridgesOnIsland(gameState, islandId) {
 /**
  * DUPLICATES ENGINE HELPER countBridgesOnIsland().
  * B2 counts unique bridge PIECES touching the island, any owner, any length
- * (Dean, 26 July 2026) - the same count majority and festival scoring use.
+ * (Dean, 26 July 2026) - the same count festival scoring uses.
  */
 function countBridgesOnIsland(gameState, islandId) {
   return getBridgesOnIsland(gameState, islandId).length;
@@ -1166,29 +1863,13 @@ function connectionIsBridged(gameState, connectionId) {
 
 /**
  * Pieces on an island, per player: workers + bridges touching it + pagoda floors.
- * This is the counting half of the engine's getIslandMajority(), which returns
- * only { maxCount, leaders } and so cannot answer "how many are MINE" - the
- * split the festival scorer needs. The WHO-MAY-CALL-A-FESTIVAL half is imported
- * from the engine rather than re-derived here.
+ * The engine's getIslandPieceCounts() is imported rather than re-derived - it is
+ * the pool a festival pays out on, so a divergent copy here would mis-price
+ * every festival the bot considers. (It used to be a local count because the
+ * engine only exposed the majority LEADERS; BAL-18 deleted that rule and left
+ * the raw counts exported.)
  */
-function countIslandPieces(gameState, islandId) {
-  const islandState = gameState.islands[islandId];
-  const pieces = {};
-
-  for (const playerId in islandState.workers) {
-    pieces[playerId] = (pieces[playerId] || 0) + (islandState.workers[playerId] || 0);
-  }
-
-  for (const bridge of getBridgesOnIsland(gameState, islandId)) {
-    pieces[bridge.ownerId] = (pieces[bridge.ownerId] || 0) + 1;
-  }
-
-  for (const floor of islandState.pagoda.floors) {
-    pieces[floor.playerId] = (pieces[floor.playerId] || 0) + 1;
-  }
-
-  return pieces;
-}
+const countIslandPieces = getIslandPieceCounts;
 
 /**
  * DUPLICATES ENGINE RULE calculateFireflyBonus().

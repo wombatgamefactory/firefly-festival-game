@@ -111,10 +111,25 @@ test(24, '3 own floors on one island', st => {
   st.islands[i].pagoda.floors = [{playerId:0},{playerId:0},{playerId:0}];
 });
 
-// #28 Fishy: all 3 of your own fish in the Palace.
+// #28 Fishy: ALL of your own fish in the Palace.
 // R1 (25 July 2026): the Lucky Fish track is PER PLAYER, so this is the player's
 // own `fishPlaced` counter, not a shared 3-slot board track.
-test(28, 'all 3 of your own fish in the Palace', st => { st.players[0].fishPlaced = 3; });
+// BAL-13: "all" is measured against `player.fishMax`, not a printed 3. Both arms
+// are tested — a fixed 3 would pass the first and fail the second.
+//
+// BAL-17 deleted the fish sacrifice, so nothing in play lowers `fishMax` today
+// and the second arm is a hand-built state. It is KEPT deliberately: it is the
+// only thing that holds the card to its printed wording ("all of YOUR fish")
+// rather than to the count that happens to be right at the moment.
+test(28, 'all of your own fish in the Palace', st => {
+  st.players[0].fish = 0;
+  st.players[0].fishPlaced = 3;
+});
+test(28, 'a player who owns only 2 fish needs only those 2 in the Palace', st => {
+  st.players[0].fishMax = 2;
+  st.players[0].fish = 0;
+  st.players[0].fishPlaced = 2;
+});
 
 // #34 Can I Come?: every player present on a NON-starter island
 test(34, 'all players on a non-starter island', st => {

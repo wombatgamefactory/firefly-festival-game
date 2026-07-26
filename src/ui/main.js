@@ -12,11 +12,11 @@ import {
   move3,
   completePublicGoal,
   completePrivateGoal,
-  takeCrowGoal,
   spendLuckyFish,
+  prosperity,
   autoPlaceOwedRecruits,
 } from '../engine/game.js';
-import { CROW, LUCKY_FISH_COSTS } from '../engine/rules.js';
+import { PROSPERITY, LUCKY_FISH_COSTS } from '../engine/rules.js';
 import {
   getIslandWorkerCap,
   countAllWorkersOnIsland,
@@ -225,7 +225,11 @@ async function autoPlayGame() {
         // player has read the breakdown and pressed OK. With every seat on AI
         // there is nobody to press it, so the modal would just stall a game
         // meant to run itself — the breakdown is still in the action log.
-        if (decision.type === 'festival' && result && hasHumanPlayer()) {
+        // A fish-bought festival (§7.4) swings just as many points as a plain
+        // one, and executeAction() passes its breakdown straight back up.
+        const wasFestival = decision.type === 'festival'
+          || (decision.type === 'luckyFish' && decision.extraMainAction === 'festival');
+        if (wasFestival && result && hasHumanPlayer()) {
           await showFestivalResult(result);
         }
       } catch (e) {
@@ -318,6 +322,58 @@ function executeAction(gameState, action) {
       logAction('completePrivateGoal', { goalIndex: action.goalIndex }, actor);
       break;
 
+    // Prosperity (§5.5, BAL-19) — the main action that just pays. Shared by the
+    // bot route and the human button (handleProsperity), so a report reads the
+    // same either way.
+    //
+    // The purse before and after is logged, because the question this rule is
+    // measured on is whether the player taking it was actually stuck.
+    case 'prosperity': {
+      const coinsBefore = actor ? actor.coins : null;
+      prosperity(gameState);
+      logAction('prosperity', {
+        coinsGained: PROSPERITY.coins,
+        coinsBefore,
+        coinsAfter: actor ? actor.coins : null,
+      }, actor);
+      break;
+    }
+
+    // Spend a Lucky Fish (§7.4, R1/B8) — one side action that buys one extra main
+    // action, applied here as a single indivisible step.
+    //
+    // It has to be indivisible. spendLuckyFish() pays the coins and the fish and
+    // records `pendingLuckyFishAction`, but performing the extra action is the
+    // caller's job and NOTHING in the engine ever clears that flag —
+    // canTakeMainAction() honours it for as long as it stands, so a caller that
+    // paid and walked away would be handed an unlimited supply of that action for
+    // the rest of the turn. The human flow closes it in completeActionMode(); this
+    // is the same close, minus the modes: perform the bought action, hand back the
+    // main action the player has not spent yet, clear the flag.
+    case 'luckyFish': {
+      const extra = action.extraAction;
+      const extraType = action.extraMainAction || (extra && extra.type);
+
+      // Refuse BEFORE the fish is paid for. A fish spent on nothing is 3-7 coins
+      // and a Palace slot gone for good (R1 — the price ratchets up).
+      if (!extra || !extraType || extra.type !== extraType) {
+        throw new Error('A Lucky Fish must arrive with the extra main action it is buying');
+      }
+
+      spendLuckyFish(gameState, extraType);
+      logAction('luckyFish', {
+        extraAction: extraType,
+        fishPlaced: actor ? actor.fishPlaced : null,
+        coinsAfter: actor ? actor.coins : null,
+      }, actor);
+
+      const mainActionBefore = !!(gameState.turnState && gameState.turnState.mainActionDone);
+      result = executeAction(gameState, extra);
+      gameState.turnState.mainActionDone = mainActionBefore;
+      gameState.turnState.pendingLuckyFishAction = null;
+      break;
+    }
+
     default:
       throw new Error(`Unknown action type: ${action.type}`);
   }
@@ -390,7 +446,6 @@ function onPlayerAction(actionOrType) {
   // ---- Goal Zone / side-action panel buttons -----------------------------
   // Each of these arrives from a panel button rather than from an island click,
   // so they are handled before the action-mode machinery below.
-  // (R2: there is no `crowReturn` any more — the Crow has no buyback.)
 
   if (action.type === 'cancelMode') {
     if (currentActionMode) {
@@ -424,17 +479,13 @@ function onPlayerAction(actionOrType) {
     return;
   }
 
-  if (action.type === 'crowTake') {
-    handleCrowTake(action.bonus);
-    return;
-  }
-
   if (action.type === 'fishChoose') {
     handleFishChoose(action.extraAction);
     return;
   }
 
-  // Recruit mode (shared by Crow, Private Goal and the `recruit2` reward tile).
+
+  // Recruit mode (a pagoda tile's `recruit` reward that overflows its island).
   // Checked before the generic action-mode handling below because a recruit
   // click places a worker rather than completing an action.
   if (recruitMode) {
@@ -491,7 +542,7 @@ function onPlayerAction(actionOrType) {
       }
     } else if (currentActionMode === 'pagoda' || currentActionMode === 'festival') {
       // Single island selection. The side-action modes (publicGoal, privateGoal,
-      // crow, fish) are driven from their panel, so an island click means
+      // fish) are driven from their panel, so an island click means
       // nothing there and must not fall through to completeActionMode().
       //
       // The two rule checks below exist so the player gets a sentence naming the
@@ -691,9 +742,9 @@ function onPlayerAction(actionOrType) {
   // Move 3 is deliberately NOT here: it applies each movement as it is made, so
   // it owns its own exit (the panel's Done / Cancel button).
   const CANCELLABLE_MODES = ['bridge', 'pagoda', 'festival',
-    'publicGoal', 'privateGoal', 'crow', 'fish'];
-  const ACTION_BUTTONS = ['bridge', 'pagoda', 'move3', 'festival',
-    'publicGoal', 'privateGoal', 'crow', 'fish'];
+    'publicGoal', 'privateGoal', 'fish'];
+  const ACTION_BUTTONS = ['bridge', 'pagoda', 'move3', 'festival', 'prosperity',
+    'publicGoal', 'privateGoal', 'fish'];
   if (currentActionMode
       && CANCELLABLE_MODES.includes(currentActionMode)
       && ACTION_BUTTONS.includes(action.type)) {
@@ -713,11 +764,15 @@ function onPlayerAction(actionOrType) {
         enterMainActionMode(action.type);
         return;
 
+      // BAL-19: nothing to select, so no mode — it applies immediately.
+      case 'prosperity':
+        handleProsperity();
+        return;
+
       // Side actions. Each opens a panel above the board; nothing is committed
       // until a button in that panel is pressed.
       case 'publicGoal':
       case 'privateGoal':
-      case 'crow':
       case 'fish':
         enterSideActionMode(action.type);
         return;
@@ -792,18 +847,17 @@ function enterMainActionMode(actionType) {
   updateGameDisplay(gameState);
 }
 
-/** Open one of the four side-action panels (Public / Private goal, Crow, Fish). */
+/** Open one of the three side-action panels (Public / Private goal, Lucky Fish). */
 function enterSideActionMode(actionType) {
   currentActionMode = actionType;
   actionModeData = {};
 
   const messages = {
     publicGoal: 'Pick a public goal stack whose condition you meet — met stacks are highlighted in the Goal Zone.',
-    privateGoal: 'Reveal a private goal you have met to score its VP.',
-    crow: `Taking the Crow costs ${CROW.takeCost} VP every time and needs `
-      + `${CROW.entryRequirement}+ VP. Choose your bonus.`,
-    fish: 'Place one of your own fish (your next costs '
-      + `${LUCKY_FISH_COSTS.join(' / ')} coins), then take an extra `
+    privateGoal: 'Reveal a private goal you have met to score its VP. One goal a turn, '
+      + 'public or private.',
+    fish: 'Spend a fish (your next costs '
+      + `${LUCKY_FISH_COSTS.join(' / ')} coins) for an extra `
       + 'Bridge / Pagoda / Move 3 / Festival action.',
   };
 
@@ -898,7 +952,7 @@ function handleClaimPublicGoal(stackIndex) {
  * obtained:
  *
  *   turnState.pendingStartIslandRecruit  (a number)
- *     The Crow bonus, or the OVERFLOW of a medium island's "recruit 2 workers"
+ *     The OVERFLOW of a medium island's "recruit 2 workers"
  *     pagoda reward — the part that did not fit within that island's worker cap
  *     (R12). Each worker goes on EITHER START ISLAND, player's choice. A reward
  *     that fitted entirely on its own island sets nothing and prompts for
@@ -983,65 +1037,44 @@ function handleClaimPrivateGoal(goalIndex) {
 }
 
 // ---------------------------------------------------------------------------
-// Side action: the Crow (Karasu)
+// MAIN action: take coins (§5.5, BAL-19)
 // ---------------------------------------------------------------------------
 
 /**
- * Take the Crow (§7.3, R2).
+ * Take PROSPERITY.coins and nothing else with your main action.
  *
- * The 4 VP is charged on EVERY take — there is no "you have already paid once"
- * discount — and you need 4+ VP before you may take it at all. There is also no
- * buyback: once you hold it, the only escape is a rival taking it off you. The
- * confirm dialog has to say all three things, because a player who takes the
- * Crow twice under the old rules paid 4 VP; under these rules they pay 8.
+ * The rescue valve, and the only action in the game that is never unavailable —
+ * which is the whole point: it is what a player with no money and no legal build
+ * does instead of sitting there. It replaced BAL-17's "bin a private goal", which
+ * could run out of cards exactly when it was needed.
+ *
+ * Unlike every other main action there is nothing to pick, so it applies at once
+ * with no mode. It still confirms, because it spends the turn's main action and a
+ * player who clicks it expecting free money would be giving up a Festival — but
+ * the dialog is one line. Dean, 26 July 2026: the side action surviving is the
+ * DEFAULT for every main action, so spelling it out here implied the opposite.
  */
-function handleCrowTake(bonusChoice) {
-  if (bonusChoice !== 'recruit2' && bonusChoice !== 'coins3') return;
-
+function handleProsperity() {
   const player = gameState.players[gameState.currentPlayerIndex];
-  const holderIndex = gameState.crowHolder;
-  const holder = holderIndex !== null && holderIndex !== undefined
-    ? gameState.players[holderIndex]
-    : null;
 
-  // Entry requirement, mirrored from takeCrowGoal() so the player is refused
-  // here with an explanation rather than by a raw engine throw
-  if (player.score < CROW.entryRequirement) {
-    logEvent('ui', `Crow refused: ${player.score} VP, needs ${CROW.entryRequirement}+`, {
-      score: player.score,
-      entryRequirement: CROW.entryRequirement,
-    });
-    alert(`You need at least ${CROW.entryRequirement} VP to take the Crow, and you have `
-      + `${player.score}.`);
+  if (gameState.turnState.mainActionDone) {
+    logEvent('ui', 'Prosperity refused: main action already taken');
+    alert('You have already taken your main action this turn.');
     return;
   }
 
-  const lines = [];
-  lines.push(`Taking the Crow costs ${CROW.takeCost} VP. This is charged EVERY time you take `
-    + `it, not just the first.\nYour score: ${player.score} -> ${player.score - CROW.takeCost}.`);
-  if (holder && holder.id !== player.id) {
-    lines.push(`You take the Crow from ${holder.name}. It costs them nothing.`);
-  } else if (holder && holder.id === player.id) {
-    lines.push(`You already hold the Crow — you are paying ${CROW.takeCost} VP again purely `
-      + 'for another bonus.');
-  }
-  lines.push(bonusChoice === 'recruit2'
-    ? 'Bonus: recruit 2 workers, placed on either start island.'
-    : 'Bonus: gain 3 coins.');
-  lines.push(`While you hold it you gain ${CROW.incomePerTurn} coins at the start of each of `
-    + `your turns.\nHolding it at game end costs ${CROW.endGamePenalty} VP, and there is no `
-    + 'way to give it back — only another player taking it will free you.');
-
-  if (!confirm(`Take the Crow?\n\n${lines.join('\n\n')}`)) {
+  if (!confirm(`Take ${PROSPERITY.coins} coins?`)) {
     return;
   }
+
+  const coinsBefore = player.coins;
 
   isProcessing = true;
   try {
     pushUndoSnapshot();
-    takeCrowGoal(gameState, bonusChoice);
+    prosperity(gameState);
   } catch (e) {
-    logEvent('error', `takeCrowGoal refused: ${e.message}`, { bonusChoice });
+    logEvent('error', `prosperity refused: ${e.message}`);
     discardUndoSnapshot();
     isProcessing = false;
     alert(e.message);
@@ -1049,25 +1082,18 @@ function handleCrowTake(bonusChoice) {
     return;
   }
   isProcessing = false;
-  // R2 — the 4 VP is charged on every take, so the score before and after is
-  // the fact most often disputed in a report about the Crow.
-  logAction('crowTake', {
-    bonus: bonusChoice,
-    tookFrom: holder && holder.id !== player.id ? holder.name : null,
-    scoreAfter: player.score,
+
+  logAction('prosperity', {
+    coinsGained: PROSPERITY.coins,
+    coinsBefore,
+    coinsAfter: player.coins,
   }, player);
 
-  currentActionMode = null;
-  actionModeData = {};
-  setActionModeInfo(null);
-
-  // R7: `recruit2` sets turnState.pendingStartIslandRecruit — the two workers
-  // go on a START island, not on any island the player occupies.
-  applyPendingRecruits();
+  updateGameDisplay(gameState);
 }
 
 // ---------------------------------------------------------------------------
-// Side action: Lucky Fish
+// Side action: Lucky Fish, option 1 — spend one for an extra main action
 //
 // spendLuckyFish() pays the coins and the fish, advances THIS PLAYER'S own
 // 3/5/7 track (R1 — `player.fishPlaced++`, no shared board strip) and records
@@ -1142,7 +1168,7 @@ function handleFishChoose(extraAction) {
  * active action mode, refresh the display, then either show the end screen or
  * let the AI players take their turns.
  *
- * A worker owed by a `W` water reward (or by the Crow) is placed FIRST. The
+ * A worker owed by a `W` water reward or a pagoda tile is placed FIRST. The
  * reward is already earned by the time the debt is recorded, but endTurn()
  * rebuilds turnState from scratch, so anything still outstanding when the turn
  * flips is gone. Only the bridge-movement dialog's Confirm button used to chase
@@ -1212,7 +1238,7 @@ function finishTurn() {
 // A recruited worker does NOT go "onto any island you occupy". Where it may go
 // is determined by how it was obtained, and the two cases are disjoint:
 //
-//   source: 'start'  -- Crow bonus, or the part of a medium island's "recruit 2
+//   source: 'start'  -- the part of a medium island's "recruit 2
 //                       workers" pagoda reward that would not fit within that
 //                       island's worker cap (R12). Legal targets: the two START
 //                       islands, only. The engine has already seated whatever
@@ -2094,7 +2120,7 @@ function findConnectionBetween(gameState, islandIdA, islandIdB) {
 }
 
 /**
- * Hook for the recruit flows (Crow, Private Goal, medium-island pagoda reward,
+ * Hook for the recruit flows (medium-island pagoda reward,
  * water-reward workers) and for browser-driven tests: recruit mode has no
  * button of its own, so it needs a callable entry point.
  *

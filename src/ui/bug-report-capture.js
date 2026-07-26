@@ -6,7 +6,7 @@
  * The two complaints that keep coming back are "I felt I should be able to call
  * a festival but the option wasn't offered" and "I couldn't build a bridge".
  * Both are questions about the RULES as the engine read them at that instant,
- * and both are unanswerable from a screenshot: the four festival requirements of
+ * and both are unanswerable from a screenshot: the three festival requirements of
  * §5.4 and the five bridge requirements of §5.1 are all invisible on the board.
  * So the report does not just dump state — it runs every one of those checks for
  * the reporting player and writes the answer down in plain English, per island
@@ -34,15 +34,11 @@ import {
   getBridgeCells,
   getBridgeLanes,
   countBridgesOnIsland,
-  getIslandMajority,
+  getIslandPieceCounts,
 } from '../engine/game.js';
 import {
   ISLAND_SIZES,
   MAIN_ACTIONS,
-  // NOTE: rules.js's CROW is deliberately not imported. The Crow's entry
-  // requirement and 4 VP charge are already spelled out in the reason string
-  // getActionUnavailableReason() produces for the `crow` button, and restating
-  // the constants here would give a report two places to disagree about R2.
   LUCKY_FISH_COSTS,
   MAX_BRIDGES_PER_CONNECTION,
 } from '../engine/rules.js';
@@ -78,23 +74,23 @@ const MAX_DEPTH = 5;
 const MAX_ARRAY = 50;
 const MAX_STRING = 2000;
 
-/** The eight buttons in the action column, in the order they are drawn. */
+/** The nine buttons in the action column, in the order they are drawn. */
 const MAIN_ACTION_IDS = [
   MAIN_ACTIONS.BUILD_BRIDGE,
   MAIN_ACTIONS.BUILD_PAGODA,
   MAIN_ACTIONS.MOVE_3,
   MAIN_ACTIONS.HOLD_FESTIVAL,
+  MAIN_ACTIONS.PROSPERITY,
 ];
 
 /**
  * The side-action BUTTON ids, which are deliberately not rules.js's
  * SIDE_ACTIONS. That constant is the rulebook's coarser view — one 'goal' entry
- * covering both goal cards, and no Crow entry at all, because taking the Crow is
- * a side action the rules name separately (§7.3). The UI splits them into four
- * buttons, and it is the BUTTONS the player is complaining about, so the button
- * ids are what getActionUnavailableReason() is keyed on and what is listed here.
+ * covering both goal cards. The UI splits them into three buttons, and it is the
+ * BUTTONS the player is complaining about, so the button ids are what
+ * getActionUnavailableReason() is keyed on and what is listed here.
  */
-const SIDE_ACTION_IDS = ['privateGoal', 'publicGoal', 'crow', 'fish'];
+const SIDE_ACTION_IDS = ['privateGoal', 'publicGoal', 'fish'];
 
 const ACTION_BUTTON_IDS = [...MAIN_ACTION_IDS, ...SIDE_ACTION_IDS];
 
@@ -429,7 +425,11 @@ function captureGame(state) {
     gameOverReason: state.gameOverReason ?? null,
     endGameTriggered: !!state.endGameTriggered,
     sorinSupply: state.sorinSupply,
-    crowHolder: state.crowHolder ?? null,
+    // How many fish each player owns (BAL-17: always 3 now, but private goals #26
+    // and #28 are written against it).
+    fishOwned: (state.players || []).map(p => (p ? (p.fishMax ?? null) : null)),
+    // turnState carries `mainActionDone`, which is the gate on BAL-19's Take
+    // Coins (§5.5) and the first thing to check when that button was refused.
     turnState: deepClone(state.turnState || {}),
     // Already a clone (see captureSnapshot), so this is the whole state and it
     // is nobody else's object.
@@ -515,9 +515,17 @@ function captureResources(state, playerId) {
     bridgeTokensRemaining: player.bridgeTokensRemaining,
     pagodaFloorsRemaining: player.pagodaFloorsRemaining,
     workersInPersonalSupply: player.workersInPersonalSupply,
-    holdsKarasu: !!player.holdsKarasu,
-    // R1: the Lucky Fish track is PER PLAYER — 3 / 5 / 7 indexed by this
-    // player's own fishPlaced. null once all three of their fish are in the
+    // How many fish this player OWNS. `fish` above is only what is in the supply
+    // right now.
+    fishOwned: player.fishMax ?? null,
+    // How many private goals are in hand — half the answer to "why can I not
+    // claim one?", the other half being whether any of them are met.
+    privateGoalsInHand: (player.privateGoals || []).length,
+    // BAL-19 (§5.5): Prosperity is the main action, so this is the whole gate on
+    // it. It is never unavailable for any other reason, which is the point of it.
+    prosperityAvailable: !(state.turnState || {}).mainActionDone,
+    // R1: the Lucky Fish track is PER PLAYER — 3 / 4 / 5 indexed by this
+    // player's own fishPlaced. null once all of their fish are in the
     // Palace, which is a different thing from "cannot afford one".
     nextLuckyFishCost: LUCKY_FISH_COSTS[fishPlaced] ?? null,
   };
@@ -613,19 +621,20 @@ function captureIslands(state, playerId) {
         bridgesTouching: bridgesTouchingIsland(state, id),
 
         workers: { ...island.workers },
-        // Majority is counted in PIECES — workers + pagoda floors + bridges
-        // touching — which is why an island can be lost on majority to a player
-        // with no worker standing on it at all.
+        // Pieces per player — workers + pagoda floors + bridges touching. Since
+        // BAL-18 this decides only what a festival PAYS each player, not who is
+        // allowed to call one; the old `majority` field went with that rule,
+        // because a diagnostic that answers a question the engine no longer asks
+        // sends the reader looking in the wrong place.
         //
-        // These four are guarded INDIVIDUALLY rather than relying on the row's
-        // own try/catch. They are the four calls that reach into engine and
-        // render helpers written against a well-formed state — getIslandMajority()
+        // These three are guarded INDIVIDUALLY rather than relying on the row's
+        // own try/catch. They are the calls that reach into engine and render
+        // helpers written against a well-formed state — getIslandPieceCounts()
         // reads `islandState.pagoda.floors` with no guard, for instance — and a
         // report filed about a crash is exactly when the state will not be
         // well-formed. Losing one field is fine; losing the whole island row, on
         // the island the player is complaining about, is not.
-        festivalPieces: section(() => countFestivalPieces(state, id), 'festivalPieces'),
-        majority: section(() => getIslandMajority(state, id), 'majority'),
+        festivalPieces: section(() => getIslandPieceCounts(state, id), 'festivalPieces'),
 
         festivalBlockReason: section(() => getFestivalBlockReason(state, id, playerId), 'festivalBlockReason'),
         pagodaBlockReason: section(() => getPagodaBlockReason(state, id, playerId), 'pagodaBlockReason'),
@@ -645,29 +654,6 @@ function bridgesTouchingIsland(state, islandId) {
     }
   }
   return touching;
-}
-
-/**
- * Pieces per player on an island for the majority test: workers + pagoda floors
- * + bridges touching it. Mirrors countFestivalPieces() in board-render.js, which
- * is private there; the two must agree, since getFestivalBlockReason()'s
- * majority sentence is built from that one and this is what the report shows
- * next to it.
- */
-function countFestivalPieces(state, islandId) {
-  const island = state.islands[islandId];
-  const counts = {};
-  const add = (pid, n) => { counts[pid] = (counts[pid] || 0) + n; };
-
-  for (const pid in island.workers) add(pid, island.workers[pid] || 0);
-  for (const floor of (island.pagoda ? island.pagoda.floors : [])) add(floor.playerId, 1);
-  for (const bridge of state.bridges || []) {
-    const conn = findConnection(state, bridge.connectionId);
-    if (!conn) continue;
-    if (conn.from === islandId || conn.to === islandId) add(bridge.ownerId, 1);
-  }
-
-  return counts;
 }
 
 /**

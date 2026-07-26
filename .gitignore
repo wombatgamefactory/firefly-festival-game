@@ -148,6 +148,13 @@ server.log
 *.tmp.*
 ~$*
 
+# Throwaway simulation / balance harnesses and their output (stats JSON,
+# screenshots, one-off probe scripts). Local working files only.
+tests/tmp/
+
+# In-game bug reports captured by the 🐞 button - local diagnostics only.
+bug-reports/
+
 # Internal working docs - keep the public repo clean.
 # README.md is the repo landing page, so it stays.
 *.md

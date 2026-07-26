@@ -40,18 +40,24 @@ const VERBOSE = Boolean(args.verbose);
 // Imports (the engine may be mid-edit — fail loudly but cleanly)
 // ---------------------------------------------------------------------------
 
-let engine, scoring;
+let engine, scoring, rules;
 try {
   engine = await import('../src/engine/game.js');
   scoring = await import('../src/engine/scoring.js');
+  // The Firefly rate is read from the constant rather than copied into the
+  // expectations below: BAL-4 moved it from 2 to 1, and every check that had
+  // baked the arithmetic in failed for a balance change rather than a defect.
+  rules = await import('../src/engine/rules.js');
 } catch (err) {
   console.error('\nFAILED TO IMPORT THE ENGINE — nothing can be checked.\n');
   console.error(err && err.stack ? err.stack : err);
   process.exit(2);
 }
 
-const { createGame, holdFestival, move3, endTurn, checkEndGame, calculateFinalScores } = engine;
-const { getLongestChain, getChainBonus } = scoring;
+const { createGame, holdFestival, move3, endTurn, checkEndGame, calculateFinalScores,
+        getValidActions } = engine;
+const { getIslandGroupSize, getChainBonus } = scoring;
+const FIREFLY_PER_WORKER = rules.FESTIVAL.fireflyBonusPerWorker;
 
 // ---------------------------------------------------------------------------
 // State-building helpers
@@ -272,8 +278,8 @@ check('D2', 'festival scores only bridges touching the festival island', () => {
   // 1 worker + 1 touching bridge + 1 floor = 3 pieces, plus the firefly bonus.
   // B3 (§6.3): the firefly counts workers on the festival island ITSELF as well
   // as on directly connected islands — 1 worker here, and every other island has
-  // been cleared, so 1 x 2 VP.
-  const expected = 3 * vp + 2;
+  // been cleared, so 1 worker at the flat rate.
+  const expected = 3 * vp + 1 * FIREFLY_PER_WORKER;
   assert.strictEqual(
     gained[0],
     expected,
@@ -297,8 +303,8 @@ check('D3', 'a player with pagoda floors but no worker still scores at a festiva
   gs.islands[festival].pagoda.floors = [{ playerId: 1 }, { playerId: 1 }]; // P1 owns 2 floors
 
   // B2 (§5.4): the pagoda is 2 floors tall, so 2 distinct bridges must touch the
-  // island. They go to P0 — giving them to P1 would push P1 to 4 pieces against
-  // P0's 2 and cost P0 the majority, so the festival could not be called at all.
+  // island. They go to P0 so that the expected VP below stays hand-checkable —
+  // since BAL-18 the owner no longer affects whether P0 may call the festival.
   const touching = gs.board.connections.filter(c => c.from === festival || c.to === festival);
   assert.ok(touching.length >= 2, `harness bug: fewer than 2 connections touch ${festival}`);
   addBridge(gs, touching[0].id, 0);
@@ -311,9 +317,9 @@ check('D3', 'a player with pagoda floors but no worker still scores at a festiva
 
   // P1: 2 floors, no worker — still scores, which is the point of this check.
   assert.strictEqual(gained[1], 2 * vp, `P1 (2 pagoda floors, no worker) gained ${gained[1]} VP, expected ${2 * vp}`);
-  // P0: 2 workers + 2 touching bridges = 4 pieces, plus the B3 firefly bonus of
-  // 2 VP for each of its 2 workers standing on the festival island itself.
-  const expectedP0 = 4 * vp + 4;
+  // P0: 2 workers + 2 touching bridges = 4 pieces, plus the B3 firefly bonus
+  // for each of its 2 workers standing on the festival island itself.
+  const expectedP0 = 4 * vp + 2 * FIREFLY_PER_WORKER;
   assert.strictEqual(gained[0], expectedP0, `P0 (2 workers, 2 bridges) gained ${gained[0]} VP, expected ${expectedP0}`);
 });
 
@@ -329,10 +335,10 @@ check('D5', 'longest-chain bonus is applied by calculateFinalScores()', () => {
   for (const connectionId of findChain(gs, 5)) {
     addBridge(gs, connectionId, 0); // P0 owns a 5-island chain
   }
-  gs.players[0].holdsKarasu = false;
-  gs.players[1].holdsKarasu = false;
+  // BAL-13: the chain bonus is the only end-game adjustment left, so nothing
+  // needs zeroing here any more — the §7.3 VP penalty went with that action.
 
-  const chain = getLongestChain(gs, 0);
+  const chain = getIslandGroupSize(gs, 0);
   assert.ok(chain >= 4, `harness bug: built a 5-island chain but scoring.js reports ${chain}`);
   const chainBonus = getChainBonus(gs, chain);
   const expected = chainBonus + 15; // table bonus + LONGEST_CHAIN_BONUS for the overall longest
@@ -352,8 +358,11 @@ check('D5', 'longest-chain bonus is applied by calculateFinalScores()', () => {
 });
 
 // ---------------------------------------------------------------------------
-// D6 — Majority ties were rejected. The rules: "Ties DO count — you don't need
-// an absolute majority, provided no-one has more pieces than you."
+// D6 — Majority ties were rejected. The rules then said: "Ties DO count — you
+// don't need an absolute majority, provided no-one has more pieces than you."
+// BAL-18 has since removed the majority requirement altogether, so this check
+// is kept as the weaker guarantee it now is: a tie must never block a festival.
+// The rule that replaced it is asserted by BAL-18 below.
 // ---------------------------------------------------------------------------
 
 check('D6', 'on a tied island both tied players may hold the festival', () => {
@@ -377,6 +386,41 @@ check('D6', 'on a tied island both tied players may hold the festival', () => {
     }
   }
   assert.strictEqual(failures.length, 0, failures.join(' | '));
+});
+
+// ---------------------------------------------------------------------------
+// BAL-18 — the majority requirement is GONE. A player with a single worker on
+// an otherwise ready island may call the festival while badly outnumbered, and
+// getValidActions() must offer it rather than quietly withholding it.
+// ---------------------------------------------------------------------------
+
+check('BAL-18', 'an outnumbered player with a worker present may hold the festival', () => {
+  const gs = newGame(2);
+  clearWorkers(gs);
+  const { conn, festival } = pickFestivalConnection(gs);
+  setTile(gs, festival, { size: 'small', vp: 2 });
+  // P0 is alone against a crowd: 1 worker to P1's 3, and P1 owns the floor and
+  // the bridge as well — 1 piece against 5. Under the old rule P0 could not
+  // call this festival at all.
+  setWorkers(gs, festival, { 0: 1, 1: 3 });
+  gs.islands[festival].pagoda.floors = [{ playerId: 1 }];
+  addBridge(gs, conn.id, 1);
+  resetTurn(gs, 0);
+
+  assert.ok(
+    getValidActions(gs, 0).some(a => a.type === 'festival' && a.islandId === festival),
+    'getValidActions() withheld a festival from the outnumbered player'
+  );
+
+  const before = scores(gs);
+  holdFestival(gs, festival);
+  const gained = delta(before, scores(gs));
+
+  // Everyone still scores their own pieces, which is what makes calling from
+  // behind a real cost: P0 takes 1 piece x 2 VP plus the firefly bonus for all
+  // 4 workers standing here; P1 takes 5 pieces x 2 VP and no bonus.
+  assert.strictEqual(gained[0], 1 * 2 + 4 * FIREFLY_PER_WORKER, `caller gained ${gained[0]} VP`);
+  assert.strictEqual(gained[1], 5 * 2, `the outnumbering player gained ${gained[1]} VP`);
 });
 
 // ---------------------------------------------------------------------------

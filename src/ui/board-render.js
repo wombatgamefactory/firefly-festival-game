@@ -7,12 +7,14 @@ import { getIsland, getWaterBonus, getIslandName } from '../engine/boards.js';
 import { getWaterRewardTile, getTileSizeForBoard } from '../engine/water-bonuses.js';
 import { describeProgress } from '../engine/goal-conditions.js';
 import {
-  CROW,
+  PROSPERITY,
+  MAIN_ACTIONS,
   LUCKY_FISH_COSTS,
   ISLAND_SIZES,
   MAX_BRIDGES_PER_CONNECTION,
   RULEBOOK_URL,
 } from '../engine/rules.js';
+import { prosperityPayout } from '../engine/game.js';
 import { getMove3BlockReason } from '../engine/movement.js';
 
 /** Islands occupy 3×3 grid cells, anchored at their (x, y). */
@@ -231,6 +233,19 @@ export function nextLuckyFishForPlayer(player) {
 }
 
 /**
+ * How many fish this player OWNS. A festival refills them to this, not to a
+ * printed 3. `?? ` rather than `||` so a genuine 0 survives.
+ *
+ * BAL-17 deleted the fish sacrifice, so nothing lowers this any more and it is
+ * always 3 — the field is still read rather than assumed, because private goals
+ * #26 and #28 are worded against a player's own supply.
+ */
+export function fishOwnedByPlayer(player) {
+  return player.fishMax ?? LUCKY_FISH_COSTS.length;
+}
+
+
+/**
  * B2 (§5.4 req. 2): bridge PIECES touching this island, counting every owner.
  *
  * Dean, 26 July 2026: unique bridges, and bridge length is not relevant. A
@@ -333,55 +348,21 @@ export function getFestivalBlockReason(gameState, islandId, playerId) {
       + `— you need at least ${height}.`;
   }
 
-  // Req. 3 — one of your own workers must be standing there
+  // Req. 3 — one of your own workers must be standing there. This is the LAST
+  // requirement: BAL-18 removed the fourth (lead the island on pieces, ties
+  // allowed), so being outnumbered here blocks nothing.
   if ((island.workers[playerId] || 0) === 0) {
     return `You have no worker on ${name}, and the caller must be present.`;
-  }
-
-  // Req. 4 — majority of PIECES (workers + pagoda floors + bridges), ties allowed
-  const pieces = countFestivalPieces(gameState, islandId);
-  const mine = pieces[playerId] || 0;
-  let best = 0;
-  let bestName = null;
-  for (const pid in pieces) {
-    if (pieces[pid] > best) {
-      best = pieces[pid];
-      bestName = gameState.players[pid] ? gameState.players[pid].name : `Player ${pid}`;
-    }
-  }
-  if (mine < best) {
-    return `You have ${mine} pieces on ${name} and ${bestName} has ${best} — `
-      + 'you need the majority (a tie is enough).';
   }
 
   return null;
 }
 
 /**
- * Pieces per player on an island for the majority test: workers + pagoda floors
- * + distinct bridges touching it. Returns { playerId: count }.
- */
-function countFestivalPieces(gameState, islandId) {
-  const island = gameState.islands[islandId];
-  const counts = {};
-  const add = (pid, n) => { counts[pid] = (counts[pid] || 0) + n; };
-
-  for (const pid in island.workers) add(pid, island.workers[pid] || 0);
-  for (const floor of (island.pagoda ? island.pagoda.floors : [])) add(floor.playerId, 1);
-  for (const bridge of gameState.bridges) {
-    const conn = gameState.board.connections.find(c => c.id === bridge.connectionId);
-    if (!conn) continue;
-    if (conn.from === islandId || conn.to === islandId) add(bridge.ownerId, 1);
-  }
-
-  return counts;
-}
-
-/**
- * Every player who could call a festival on this island RIGHT NOW — all four
+ * Every player who could call a festival on this island RIGHT NOW — all three
  * §5.4 requirements met — as player objects. Empty when the island cannot host
  * one at all (start island, already festivalled, pagoda too short, too few
- * bridges) or when nobody standing there holds the majority.
+ * bridges) or when nobody has a worker standing there.
  *
  * Deliberately says nothing about whose turn it is or whether their main action
  * is spent: this is a fact about the island. The board's festival-ready glow and
@@ -412,8 +393,9 @@ function joinNames(names) {
  *
  * The §5.4 requirements split cleanly in two, and the report follows the split:
  * height and bridges are facts about the ISLAND (so a failure there is one
- * sentence for everybody), while worker-present and majority are facts about a
- * PLAYER (so those are answered by naming the players who pass them).
+ * sentence for everybody), while worker-present is a fact about a PLAYER (so it
+ * is answered by naming the players who pass it — since BAL-18 that is simply
+ * everyone standing there).
  */
 export function getFestivalReport(gameState, islandId) {
   const island = gameState.islands[islandId];
@@ -464,7 +446,8 @@ export function getFestivalReport(gameState, islandId) {
       + 'Length does not matter, and a second bridge alongside an existing one counts.';
   }
 
-  // The island is ready. Who is standing on it with the majority (ties count)?
+  // The island is ready. Since BAL-18 that means everybody standing on it may
+  // call the festival — being outnumbered is no longer a bar.
   const eligible = getFestivalCallers(gameState, islandId).map(player => player.name);
 
   if (eligible.length > 0) {
@@ -472,21 +455,9 @@ export function getFestivalReport(gameState, islandId) {
       + `Festival ready — ${joinNames(eligible)} may call a festival here.`;
   }
 
-  // Ready on paper, but nobody qualifies to call it: the leaders on pieces are
-  // not standing here (a worker is itself a piece, so anyone present who held
-  // the majority would have passed above).
-  const pieces = countFestivalPieces(gameState, islandId);
-  let best = 0;
-  for (const pid in pieces) best = Math.max(best, pieces[pid]);
-  const leaders = gameState.players
-    .filter(player => (pieces[player.id] || 0) === best && best > 0)
-    .map(player => player.name);
-
+  // Ready on paper, but there is nobody here to call it.
   return `${header}\n${facts}\n`
-    + (leaders.length
-      ? `No festival yet — ${joinNames(leaders)} lead${leaders.length === 1 ? 's' : ''} on pieces `
-        + `(${best}) but ${leaders.length === 1 ? 'has' : 'have'} no worker here, and the caller must be present.`
-      : 'No festival yet — nobody has a worker here, and the caller must be present.');
+    + 'No festival yet — nobody has a worker here, and the caller must be present.';
 }
 
 /**
@@ -512,7 +483,7 @@ export function getFestivalIslandReason(gameState, playerId) {
 
   return candidates.length === 0
     ? 'No island can host a festival — every pagoda is sealed'
-    : (reasons.length === 1 ? reasons[0] : 'No island meets all four festival requirements yet');
+    : (reasons.length === 1 ? reasons[0] : 'No island meets all three festival requirements yet');
 }
 
 /**
@@ -527,18 +498,28 @@ export function getActionUnavailableReason(gameState, actionId) {
   const mainActionDone = !!turnState.mainActionDone;
   const sideActionDone = !!turnState.sideActionDone;
 
-  const MAIN_ACTIONS = ['bridge', 'pagoda', 'move3', 'festival'];
-  const SIDE_ACTIONS = ['privateGoal', 'publicGoal', 'crow', 'fish'];
+  // Read from the engine's own list so a new main action can never be added to
+  // rules.js and left ungated here — which is exactly how Prosperity (BAL-19)
+  // shipped with a button that stayed live after the main action was spent.
+  const MAIN_ACTION_IDS = Object.values(MAIN_ACTIONS);
+  // The side-action ids are the UI's own (the engine has one 'goal' action where
+  // the menu has two buttons), so this list stays local.
+  const SIDE_ACTIONS = ['privateGoal', 'publicGoal', 'fish'];
 
   if (!currentPlayer.isHuman) {
     return `Waiting for ${currentPlayer.name} (AI) to finish their turn`;
   }
 
   // An extra main action granted by a Lucky Fish is allowed even once the
-  // turn's own main action has been spent.
-  const entitlement = pendingEntitlementFor(turnState, actionId);
+  // turn's own main action has been spent. Prosperity is the exception: §7.4
+  // lets a fish buy a Bridge, Pagoda, Festival or Move 3 and nothing else, and
+  // paying 3 coins for a fish to gain 3 coins would be a pointless loop — so
+  // prosperity() ignores the entitlement and throws, and the button must agree.
+  const entitlement = actionId === MAIN_ACTIONS.PROSPERITY
+    ? null
+    : pendingEntitlementFor(turnState, actionId);
 
-  if (MAIN_ACTIONS.includes(actionId) && mainActionDone && !entitlement) {
+  if (MAIN_ACTION_IDS.includes(actionId) && mainActionDone && !entitlement) {
     return 'Main action already taken this turn';
   }
 
@@ -620,23 +601,19 @@ export function getActionUnavailableReason(gameState, actionId) {
       }
       break;
 
-    // R2 — you need 4+ VP to take the Crow, and the 4 VP is charged on EVERY
-    // take. Below the entry requirement the action is simply not available.
-    case 'crow':
-      if (currentPlayer.score < CROW.entryRequirement) {
-        return `You need ${CROW.entryRequirement} VP to take the Crow `
-          + `(you have ${currentPlayer.score}) — the ${CROW.takeCost} VP is charged every time`;
-      }
-      break;
-
+    // The Lucky Fish does ONE thing — spend a fish for an extra main action.
+    // Reporting the spend's price as the blocker here never strands a destitute
+    // player, because BAL-19's Prosperity sits in the main-action group above and
+    // is never unavailable.
     case 'fish': {
       if (!(currentPlayer.fish > 0)) {
-        return 'No lucky fish tokens';
+        return 'No lucky fish tokens in your supply';
       }
-      // R1 — your own 3/5/7 track, priced from YOUR fishPlaced count
+
+      // R1 — your own 3/4/5 track, priced from YOUR fishPlaced count.
       const next = nextLuckyFishForPlayer(currentPlayer);
       if (!next) {
-        return 'All 3 of your fish are already in the Palace';
+        return 'All of your fish are already in the Palace';
       }
       if (currentPlayer.coins < next.cost) {
         return `Your next fish costs ${next.cost} coins (you have ${currentPlayer.coins})`;
@@ -670,7 +647,9 @@ function renderActionMenu(gameState, container, onPlayerAction) {
         { id: 'move3', label: 'Move 3', image: 'images/action_move_3.png',
           desc: '3 movements · a chain of your own bridges is 1 move · 1 coin per rival bridge' },
         { id: 'festival', label: 'Festival', image: 'images/action_festival.png',
-          desc: 'Score the island · needs the pagoda height, bridges, a worker and the majority' },
+          desc: 'Score the island · needs the pagoda height, bridges and a worker of yours' },
+        { id: 'prosperity', label: 'Prosperity', image: 'images/action_prosperity.png',
+          desc: `Take ${prosperityPayout(gameState, gameState.currentPlayerIndex)} coins` },
       ],
     },
     {
@@ -680,13 +659,11 @@ function renderActionMenu(gameState, container, onPlayerAction) {
       doneFlag: 'sideActionDone',
       actions: [
         { id: 'privateGoal', label: 'Private Goal', image: 'images/action_complete_goal_private.png',
-          desc: 'Reveal one you have met · its VP, plus 2 coins or a recruit · 1 goal a turn' },
+          desc: 'Reveal one you have met for its VP · 1 goal a turn' },
         { id: 'publicGoal', label: 'Public Goal', image: 'images/action_complete_goal_public.png',
           desc: 'Claim the top card of a stack you have met · reveals a harder one · 1 goal a turn' },
-        { id: 'crow', label: 'Crow', image: 'images/action_raven.png',
-          desc: 'Costs 4 VP · take 3 coins or 2 recruits · +2 coins a turn · −10 VP if still held' },
         { id: 'fish', label: 'Lucky Fish', image: 'images/action_lucky_fish.png',
-          desc: 'Pay a fish and 3 / 5 / 7 coins · then take an extra main action' },
+          desc: `Spend a fish and ${LUCKY_FISH_COSTS.join(' / ')} coins for an extra main action` },
       ],
     },
   ];
@@ -873,7 +850,6 @@ function renderActionPanel(gameState, container, onPlayerAction) {
     recruit: renderRecruitPanel,
     publicGoal: renderPublicGoalPanel,
     privateGoal: renderPrivateGoalPanel,
-    crow: renderCrowPanel,
     fish: renderFishPanel,
   };
 
@@ -938,7 +914,7 @@ function bindModalDismiss(container, onPlayerAction) {
 }
 
 // ---------------------------------------------------------------------------
-// Goal / Crow / Lucky Fish shared display helpers
+// Goal / Lucky Fish shared display helpers
 // ---------------------------------------------------------------------------
 
 /** What each goal metric is actually counting, for the progress readout. */
@@ -1011,7 +987,7 @@ function summarisePublicStack(gameState, stack, playerId) {
 
 
 // ---------------------------------------------------------------------------
-// Side-action panels: Public Goal, Private Goal, Crow, Lucky Fish
+// Side-action panels: Public Goal, Private Goal, Lucky Fish
 // ---------------------------------------------------------------------------
 
 function renderPublicGoalPanel(gameState, container, onPlayerAction) {
@@ -1063,9 +1039,18 @@ function renderPublicGoalPanel(gameState, container, onPlayerAction) {
   attachPanelButtons(container, onPlayerAction);
 }
 
+/**
+ * The Private Goal panel does ONE thing again: CLAIM a goal you have met for its
+ * VP (§7.2). That is the side action, one goal a turn, shared with public goals.
+ *
+ * BAL-19 deleted the Bin button that used to sit beside every card — a private
+ * goal is a quest, not currency. The rescue it was doing is Prosperity, in the
+ * main-action group.
+ */
 function renderPrivateGoalPanel(gameState, container, onPlayerAction) {
   const player = gameState.players[gameState.currentPlayerIndex];
   const goals = player.privateGoals || [];
+  const sideActionDone = !!(gameState.turnState || {}).sideActionDone;
 
   const rows = goals.map((goal, index) => {
     // All 50 cards from §11 carry a real, machine-checkable condition, so the
@@ -1074,8 +1059,10 @@ function renderPrivateGoalPanel(gameState, container, onPlayerAction) {
     // engine then refused.
     const progress = describeProgress(gameState, player.id, goal.condition);
     const met = progress.met;
-    const disabled = met ? '' : 'disabled';
-    const why = met ? '' : ' title="You do not meet this goal yet"';
+    const claimable = met && !sideActionDone;
+    const claimWhy = met
+      ? (sideActionDone ? ' title="You have already used your side action this turn"' : '')
+      : ' title="You do not meet this goal yet"';
 
     return `
       <li class="ff-claim-row ${met ? 'ff-claim-row--met' : ''}">
@@ -1086,7 +1073,7 @@ function renderPrivateGoalPanel(gameState, container, onPlayerAction) {
           <span class="ff-goal-badge ff-goal-badge--${met ? 'met' : 'unmet'}">${met ? 'READY' : 'NOT YET'}</span>
         </span>
         <span class="ff-claim-buttons">
-          <button class="ff-panel-button ff-panel-button--primary" ${disabled}${why}
+          <button class="ff-panel-button ff-panel-button--primary" ${claimable ? '' : 'disabled'}${claimWhy}
                   data-panel-action="claimPrivateGoal"
                   data-goal-index="${index}">Claim ${goal.vp} VP</button>
         </span>
@@ -1098,12 +1085,14 @@ function renderPrivateGoalPanel(gameState, container, onPlayerAction) {
   container.innerHTML = `
     <div class="ff-action-panel">
       <div class="ff-action-panel-header">
-        <span class="ff-action-panel-title">Complete a Private Goal</span>
-        <span class="ff-move-coins">Side action · secret to you</span>
+        <span class="ff-action-panel-title">Your Private Goals</span>
+        <span class="ff-move-coins">Secret to you · ${player.coins} coins</span>
       </div>
       <div class="ff-action-panel-note">
-        Reveal a goal you have met and score the VP printed on it (§7.2).
-        One goal per turn, public or private.
+        <strong>Claim</strong> a goal you have met and score the VP printed on it
+        (§7.2). That is your <strong>side action</strong> — one goal per turn,
+        public or private.
+        ${sideActionDone ? '<em>Your side action is already spent this turn.</em>' : ''}
       </div>
       <ul class="ff-claim-list">${rows || '<li class="ff-move-list-empty">No private goals in hand.</li>'}</ul>
       <div class="ff-action-panel-buttons">
@@ -1116,85 +1105,17 @@ function renderPrivateGoalPanel(gameState, container, onPlayerAction) {
 }
 
 /**
- * Take the Crow (§7.3, R2).
- *
- * The whole economy of this action changed: the 4 VP is charged on EVERY take,
- * not once per player ever, and there is no buyback — the Crow only leaves you
- * when somebody else takes it off you. So the panel has three jobs: refuse the
- * action below 4 VP, show the exact score the take will leave you on, and be
- * honest that the −10 VP at game end is only escapable if a rival takes it.
- */
-function renderCrowPanel(gameState, container, onPlayerAction) {
-  const player = gameState.players[gameState.currentPlayerIndex];
-  const holderIndex = gameState.crowHolder;
-  const holder = holderIndex !== null && holderIndex !== undefined
-    ? gameState.players[holderIndex]
-    : null;
-
-  // R2 — 4+ VP to take it, and 4 VP charged every single time
-  const canAfford = player.score >= CROW.entryRequirement;
-  const blockReason = canAfford
-    ? null
-    : `You need ${CROW.entryRequirement} VP to take the Crow and you have ${player.score}.`;
-
-  const costLine = canAfford
-    ? `<strong class="ff-crow-cost">−${CROW.takeCost} VP, charged every time you take it.</strong>
-       Score ${player.score} &rarr; ${player.score - CROW.takeCost}.`
-    : `<strong class="ff-crow-cost">${blockReason}</strong>`;
-
-  const holderLine = holder
-    ? (holder.id === player.id
-      ? `You already hold the Crow — taking it again costs you another ${CROW.takeCost} VP `
-        + 'for another bonus.'
-      : `${holder.name} holds the Crow. Taking it costs them nothing.`)
-    : 'The Crow is on its board space.';
-
-  container.style.display = 'block';
-  container.innerHTML = `
-    <div class="ff-action-panel">
-      <div class="ff-action-panel-header">
-        <span class="ff-action-panel-title">Take the Crow (Karasu)</span>
-        <span class="ff-move-coins">Side action</span>
-      </div>
-      <div class="ff-action-panel-note">
-        ${costLine}<br/>
-        ${holderLine}<br/>
-        While you hold it you gain
-        <strong class="ff-crow-free">+${CROW.incomePerTurn} coins at the start of each of your turns</strong>
-        (from the turn after you take it).<br/>
-        Holding the Crow at game end costs
-        <strong class="ff-crow-cost">−${CROW.endGamePenalty} VP</strong>.
-        There is no buyback — the only way to be rid of it is for another player to take it.
-      </div>
-      <div class="ff-action-panel-buttons">
-        <button class="ff-panel-button ${canAfford ? 'ff-panel-button--primary' : ''}"
-                data-panel-action="crowTake" data-bonus="recruit2"
-                title="${blockReason || `Pay ${CROW.takeCost} VP, then recruit 2 workers onto a start island`}"
-                ${canAfford ? '' : 'disabled'}>Take + Recruit 2</button>
-        <button class="ff-panel-button ${canAfford ? 'ff-panel-button--primary' : ''}"
-                data-panel-action="crowTake" data-bonus="coins3"
-                title="${blockReason || `Pay ${CROW.takeCost} VP, then gain 3 coins`}"
-                ${canAfford ? '' : 'disabled'}>Take + Gain 3 Coins</button>
-        <button class="ff-panel-button" data-panel-action="cancelMode">Cancel</button>
-      </div>
-    </div>
-  `;
-
-  attachPanelButtons(container, onPlayerAction);
-}
-
-/**
  * Use a Lucky Fish (§7.4, R1, B8).
  *
- * R1: the price is read off THIS player's own track — their 1st fish costs 3,
- * their 2nd 5, their 3rd 7 — not off a shared 3-slot strip. Slots never block:
- * every player climbs their own ladder independently.
- * B8: the extra action may be any of the FOUR main actions. Move 3 used to be
- * excluded here; it is not excluded by the rules.
+ * ONE option again since BAL-17 deleted the sacrifice: place a fish in the Palace
+ * and pay your own next price (3 / 4 / 5 — R1, the track is per-player, never a
+ * shared strip), then take an extra main action. B8: any of the four, Move 3
+ * included.
  */
 function renderFishPanel(gameState, container, onPlayerAction) {
   const player = gameState.players[gameState.currentPlayerIndex];
   const next = nextLuckyFishForPlayer(player);
+  const owned = fishOwnedByPlayer(player);
 
   const extraActions = [
     { id: 'bridge',   label: 'Build a Bridge' },
@@ -1207,7 +1128,7 @@ function renderFishPanel(gameState, container, onPlayerAction) {
 
   const buttons = extraActions.map(extra => {
     let reason = null;
-    if (!next) reason = 'All 3 of your fish are already in the Palace';
+    if (!next) reason = 'All of your fish are already in the Palace';
     else if (player.fish < 1) reason = 'No fish tokens left';
     else if (player.coins < next.cost) reason = `Your next fish costs ${next.cost} coins`;
     else if (extra.id === 'bridge' && player.bridgeTokensRemaining <= 0) reason = 'No bridge tokens remaining';
@@ -1233,24 +1154,27 @@ function renderFishPanel(gameState, container, onPlayerAction) {
       <div class="ff-action-panel-header">
         <span class="ff-action-panel-title">Lucky Fish</span>
         <span class="ff-move-counter">${next
-          ? `Your fish ${next.index + 1} of 3 · ${next.cost} coins`
-          : 'All 3 fish placed'}</span>
+          ? `Your fish ${next.index + 1} of ${owned} · ${next.cost} coins`
+          : `All ${owned} fish placed`}</span>
         <span class="ff-move-coins">You have ${player.coins} coins and ${player.fish} fish</span>
       </div>
 
       ${renderFishTrackHtml(gameState)}
 
       <div class="ff-action-panel-note">
-        Place one of your fish in the Palace and pay <strong>your own</strong> next price
-        (3, then 5, then 7 coins — every player climbs their own ladder), then immediately
-        take an extra <strong>Bridge, Pagoda, Move 3 or Festival</strong> action.
-        The extra action does not use up your main action, and your fish all come back
-        when a festival is held on an island where you have a worker.
+        <strong>Spend a fish:</strong> place one in the Palace and pay <strong>your own</strong>
+        next price (${LUCKY_FISH_COSTS.join(', then ')} coins — every player climbs their own
+        ladder), then immediately take an extra <strong>Bridge, Pagoda, Move 3 or
+        Festival</strong> action. The extra action does not use up your main action, and your
+        fish all come back when a festival is held on an island where you have a worker.
         ${affordable ? '' : '<em>You cannot afford your next fish right now.</em>'}
       </div>
 
       <div class="ff-action-panel-buttons">
         ${buttons}
+      </div>
+
+      <div class="ff-action-panel-buttons">
         <button class="ff-panel-button" data-panel-action="cancelMode">Cancel</button>
       </div>
     </div>
@@ -1262,27 +1186,35 @@ function renderFishPanel(gameState, container, onPlayerAction) {
 /**
  * The Lucky Fish tracks — one row per player (R1).
  *
- * There is no shared 3-slot strip any more. Each player has their own 3/5/7
+ * There is no shared 3-slot strip any more. Each player has their own 3/4/5
  * ladder and their own `fishPlaced` position on it, so the panel has to show
  * every player's ladder to be readable: you need to see that a rival's next
- * fish costs 7 while yours still costs 3.
+ * fish costs 5 while yours still costs 3.
+ *
+ * A rung beyond a player's own `fishMax` renders as struck through rather than
+ * hidden, so the row keeps its width. Nothing lowers `fishMax` since BAL-17
+ * deleted the fish sacrifice, so no rung is ever struck through today — the
+ * branch is kept because it is what makes the ladder honest if it ever is.
  */
 function renderFishTrackHtml(gameState) {
   const currentId = gameState.currentPlayerIndex;
 
   return gameState.players.map(player => {
     const placed = player.fishPlaced || 0;
+    const owned = fishOwnedByPlayer(player);
     const next = nextLuckyFishForPlayer(player);
 
     const slots = LUCKY_FISH_COSTS.map((cost, index) => {
-      const spent = index < placed;
-      const isNext = next && next.index === index;
+      const gone = index >= owned;
+      const spent = !gone && index < placed;
+      const isNext = !gone && next && next.index === index;
+      const state = gone ? 'not owned' : (spent ? 'placed' : (isNext ? 'next' : 'free'));
       return `
-        <div class="ff-fish-slot ${spent ? 'ff-fish-slot--taken' : 'ff-fish-slot--free'} ${isNext ? 'ff-fish-slot--next' : ''}"
+        <div class="ff-fish-slot ${gone ? 'ff-fish-slot--gone' : (spent ? 'ff-fish-slot--taken' : 'ff-fish-slot--free')} ${isNext ? 'ff-fish-slot--next' : ''}"
              data-slot-index="${index}">
           <div class="ff-fish-slot-cost">${cost}<span>c</span></div>
           <div class="ff-fish-slot-owner" ${spent ? `style="color: var(--player-${player.color});"` : ''}>
-            ${spent ? 'placed' : (isNext ? 'next' : 'free')}
+            ${state}
           </div>
         </div>
       `;
@@ -1293,7 +1225,7 @@ function renderFishTrackHtml(gameState) {
         <div class="ff-fish-player-name" style="color: var(--player-${player.color});">
           ${player.name}
           <span class="ff-fish-player-state">
-            ${placed}/3 in Palace · ${player.fish} in supply
+            ${placed}/${owned} in Palace · ${player.fish} in supply
           </span>
         </div>
         <div class="ff-fish-track">${slots}</div>
@@ -1304,7 +1236,7 @@ function renderFishTrackHtml(gameState) {
 
 /**
  * The Lucky Fish price list, compact enough to sit under the Lucky Fish button
- * in the action column: one row per player, three pips each (3 / 5 / 7 coins),
+ * in the action column: one row per player, three pips each (3 / 4 / 5 coins),
  * filled in that player's colour once spent. It is what you weigh when deciding
  * whether to press the button, so it belongs next to the button — not filed
  * among the goals.
@@ -1314,15 +1246,21 @@ function renderFishStripHtml(gameState) {
 
   const rows = gameState.players.map(player => {
     const placed = player.fishPlaced || 0;
+    const owned = fishOwnedByPlayer(player);
     const next = nextLuckyFishForPlayer(player);
 
     const pips = LUCKY_FISH_COSTS.map((cost, index) => {
-      const spent = index < placed;
-      const isNext = next && next.index === index;
+      // A rung beyond this player's own `fishMax` is a fish they do not own —
+      // struck out rather than dropped, so the row stays the same width. Nothing
+      // lowers `fishMax` since BAL-17, so this never fires today.
+      const gone = index >= owned;
+      const spent = !gone && index < placed;
+      const isNext = !gone && next && next.index === index;
       return `
-        <span class="ff-fish-pip ${spent ? 'ff-fish-pip--spent' : ''} ${isNext ? 'ff-fish-pip--next' : ''}"
+        <span class="ff-fish-pip ${gone ? 'ff-fish-pip--gone' : ''} ${spent ? 'ff-fish-pip--spent' : ''} ${isNext ? 'ff-fish-pip--next' : ''}"
               ${spent ? `style="background: var(--player-${player.color});"` : ''}
-              title="${cost} coins${spent ? ' — spent' : (isNext ? ' — next for this player' : '')}">${cost}</span>
+              title="${cost} coins${gone ? ' — this player does not own that fish'
+                : (spent ? ' — spent' : (isNext ? ' — next for this player' : ''))}">${cost}</span>
       `;
     }).join('');
 
@@ -1792,8 +1730,8 @@ function renderIslandInfoHtml(gameState, island, sizePx) {
   const sorinCapped = !!(island.pagoda && island.pagoda.sorinCapped);
 
   if (floors.length > 0) {
-    // Height alone does not make a festival legal (§5.4 also wants bridges, a
-    // worker and the majority) so this says "tall enough", not "ready".
+    // Height alone does not make a festival legal (§5.4 also wants bridges and
+    // a worker of yours) so this says "tall enough", not "ready".
     const tallEnough = spec ? floors.length >= spec.minFestivalHeight : false;
     const heightState = sorinCapped
       ? 'ff-island-height--sealed'
@@ -2159,7 +2097,7 @@ function renderBoardSimple(gameState, svgContainer) {
     }
   } else if (currentActionMode === 'festival') {
     // Every non-starter island is a candidate; islands that fail one of the
-    // four §5.4 requirements are marked illegal and explain themselves on click.
+    // three §5.4 requirements are marked illegal and explain themselves on click.
     for (const islandDef of board.islands) {
       const blocked = getFestivalBlockReason(gameState, islandDef.id, currentPlayer.id);
       if (blocked) {
@@ -2169,7 +2107,7 @@ function renderBoardSimple(gameState, svgContainer) {
       }
     }
   }
-  // Every other mode (publicGoal, privateGoal, crow, fish, bridgeMovement) is
+  // Every other mode (publicGoal, privateGoal, fish, bridgeMovement) is
   // driven from a panel, not from the board — deliberately no island targets.
 
   // Piece sizes are worked out per island inside renderIslandInfoHtml(), as
@@ -2861,14 +2799,20 @@ function renderLeftPanel(gameState, container) {
         title: 'Bridge tokens remaining' },
       { key: 'workers', label: 'Workers', icon: `worker_${player.color}`, value: player.workersInPersonalSupply,
         title: 'Workers in personal supply' },
+      // The note only appears if this player owns fewer fish than the ladder is
+      // long. Nothing lowers `fishMax` since BAL-17 deleted the fish sacrifice, so
+      // it stays empty — kept because it is public information when it is not.
       { key: 'fish',    label: 'Fish',    icon: 'fish', value: player.fish,
-        title: 'Lucky Fish tokens' },
+        note: fishOwnedByPlayer(player) < LUCKY_FISH_COSTS.length
+          ? `of ${fishOwnedByPlayer(player)}` : '',
+        title: `Lucky Fish tokens in supply — this player owns ${fishOwnedByPlayer(player)}` },
     ];
 
     const statCells = stats.map(stat => `
-      <div class="ff-pstat ff-pstat--${stat.key}" title="${stat.title}: ${stat.value}">
+      <div class="ff-pstat ff-pstat--${stat.key}" title="${stat.title}${stat.note === undefined ? `: ${stat.value}` : ''}">
         <img class="ff-pstat-icon" src="images/icons/${stat.icon}.png" alt="" />
         <span class="ff-pstat-value">${stat.value}</span>
+        ${stat.note ? `<span class="ff-pstat-note">${stat.note}</span>` : ''}
         <span class="ff-pstat-label">${stat.label}</span>
       </div>
     `).join('');
@@ -2883,7 +2827,7 @@ function renderLeftPanel(gameState, container) {
            style="--player-accent: var(--player-${player.color});
                   --player-tint: var(--player-${player.color}-tint);">
         <h4 style="color: var(--player-${player.color});">
-          ${player.name}
+          <span class="ff-player-name">${player.name}</span>
           <span class="ff-player-seat ff-player-seat--${seat.kind}" title="${seat.title}">${seat.label}</span>
           ${isActive ? '<span class="ff-player-turn-tag">on turn</span>' : ''}
         </h4>
@@ -2966,8 +2910,7 @@ function renderRightPanel(gameState, container, onPlayerAction) {
  *
  * Four public goal stacks (top card, threshold, VP, cards left and the CURRENT
  * PLAYER'S live progress toward the top card), the current human player's
- * private goal hand, the Crow's board space and the per-player Lucky Fish
- * tracks.
+ * private goal hand and the per-player Lucky Fish tracks.
  *
  * R4: public goal reward tiles are not a rule. A public goal awards ONLY the VP
  * printed on the card, so there is no reward chip on a stack and claiming one
@@ -3087,48 +3030,9 @@ function renderGoalZone(gameState) {
 
   html += '</section>';
 
-  // --- Crow board space ---
-  html += `
-    <section class="ff-goal-section ff-goal-section--crow">
-      <h3 class="ff-goal-section-head">
-        <img class="ff-goal-section-icon" src="images/icons/crow.png" alt="" />
-        <span class="ff-goal-section-title">The Crow</span>
-        <span class="ff-goal-section-tag">karasu</span>
-      </h3>
-  `;
-  const holderIndex = gameState.crowHolder;
-  const holder = holderIndex !== null && holderIndex !== undefined
-    ? gameState.players[holderIndex]
-    : null;
-  const holdsIt = holder && holder.id === player.id;
-
-  // R2: there is NO buyback. The Crow only leaves a player when a rival takes
-  // it, so the board space carries the running cost rather than an exit button.
-  html += `
-    <div class="ff-crow-space ${holder ? 'ff-crow-space--held' : 'ff-crow-space--board'}">
-      <div class="ff-crow-line">
-        ${holder
-          ? `Held by <strong style="color: var(--player-${holder.color});">${holder.name}</strong>`
-          : 'Resting on its board space'}
-      </div>
-      <div class="ff-goal-zone-note">
-        Needs ${CROW.entryRequirement}+ VP · costs −${CROW.takeCost} VP <em>every</em> take
-        · +${CROW.incomePerTurn} coins at the start of each of the holder's turns
-        · −${CROW.endGamePenalty} VP if still held at game end
-      </div>
-      ${holdsIt ? `
-        <div class="ff-goal-zone-note ff-crow-cost">
-          You hold it: +${CROW.incomePerTurn} coins each turn, but −${CROW.endGamePenalty} VP at
-          the end unless someone takes it off you.
-        </div>
-      ` : ''}
-    </div>
-  `;
-
-  html += '</section>';
-
-  // The Lucky Fish track is not a goal — it is the price list for a side action,
-  // so it lives beside the Lucky Fish button in the action column instead.
+  // BAL-13 deleted §7.3 and the board space that went with it. The Lucky Fish
+  // track is not a goal either — it is the price list for a side action, so it
+  // lives beside the Lucky Fish button in the action column instead.
 
   return html;
 }
@@ -3290,11 +3194,12 @@ function attachGoalStackHandlers(container, onPlayerAction) {
  * a SHARED victory (§8 step 5) and every player on the top line is named.
  *
  * The per-player breakdown reads `player.endGame`, which
- * `applyEndGameBonuses()` / `calculateFinalScores()` fill in:
- *   { chainLength, chainBonus, longestChainBonus, crowPenalty }
+ * `applyEndGameBonuses()` fills in:
+ *   { chainLength, chainBonus, longestChainBonus }
  * It is rendered defensively — if the engine has not populated it (an
  * abandoned game, an old save) the line simply omits the detail rather than
- * printing `undefined`.
+ * printing `undefined`. BAL-13 removed the fourth field, an end-game VP penalty,
+ * with the §7.3 side action that charged it, so this table is one row shorter.
  */
 export function renderEndScreen(container, gameState, onRestart) {
   const scores = gameState.players.map(p => ({ ...p })).sort((a, b) => {
@@ -3308,24 +3213,38 @@ export function renderEndScreen(container, gameState, onRestart) {
     p.score === top.score && (p.coins || 0) === (top.coins || 0));
   const shared = winners.length > 1;
 
+  // WHO was driving each seat, on the headline and on every score line.
+  //
+  // The whole point of the end screen is "who won", and with three bots on the
+  // table that question is really "did the good bot win" — a hard-bot win and an
+  // easy-bot win say completely opposite things about a balance change. The badge
+  // is the same one the player panels carry all game (describeSeat()), so the
+  // wording matches the setup screen's buttons.
+  const seatBadge = (player) => {
+    const seat = describeSeat(player);
+    return `<span class="ff-score-seat ff-score-seat--${seat.kind}"`
+      + ` title="${seat.title}">${seat.label}</span>`;
+  };
+
   const winnerLine = shared
-    ? `🎉 <strong>Shared victory</strong> — ${winners.map(w => w.name).join(' &amp; ')} `
+    ? `🎉 <strong>Shared victory</strong> — `
+      + `${winners.map(w => `${w.name} ${seatBadge(w)}`).join(' &amp; ')} `
       + `tie on <strong>${top.score}</strong> VP and <strong>${top.coins || 0}</strong> coins! 🎉`
-    : `🎉 <strong>${top.name}</strong> wins with <strong>${top.score}</strong> VP! 🎉`;
+    : `🎉 <strong>${top.name}</strong> ${seatBadge(top)} wins with `
+      + `<strong>${top.score}</strong> VP! 🎉`;
 
   const scoreLines = scores.map((p, idx) => {
     const eg = p.endGame || {};
     const detail = [];
 
+    // BAL-15: the number is now the size of the biggest group of islands joined
+    // by your bridges, so the wording says "group", not "chain".
     if (typeof eg.chainLength === 'number') {
-      detail.push(`Longest own-bridge chain: <strong>${eg.chainLength}</strong> island${eg.chainLength === 1 ? '' : 's'}`
+      detail.push(`Largest island group: <strong>${eg.chainLength}</strong> island${eg.chainLength === 1 ? '' : 's'}`
         + ` (+${eg.chainBonus || 0} VP)`);
     }
     if (eg.longestChainBonus) {
-      detail.push(`<span class="ff-end-detail--bonus">Longest chain of all: +${eg.longestChainBonus} VP</span>`);
-    }
-    if (eg.crowPenalty) {
-      detail.push(`<span class="ff-end-detail--penalty">Held the Crow: −${eg.crowPenalty} VP</span>`);
+      detail.push(`<span class="ff-end-detail--bonus">Largest group of all: +${eg.longestChainBonus} VP</span>`);
     }
     detail.push(`${p.coins || 0} coins`);
 
@@ -3334,7 +3253,7 @@ export function renderEndScreen(container, gameState, onRestart) {
 
     return `
       <div class="ff-score-line">
-        <span class="ff-score-name">${rank}. ${p.name}</span>
+        <span class="ff-score-name">${rank}. ${p.name} ${seatBadge(p)}</span>
         <span class="ff-score-detail">${detail.join(' &nbsp;·&nbsp; ')}</span>
         <span class="ff-score-vp">${p.score} VP</span>
       </div>

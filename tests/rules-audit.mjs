@@ -70,10 +70,10 @@ const {
   buildPagoda,
   holdFestival,
   move3,
-  takeCrowGoal,
   completePublicGoal,
   completePrivateGoal,
   spendLuckyFish,
+  prosperity,
   endTurn,
   checkEndGame,
   calculateFinalScores,
@@ -292,8 +292,8 @@ function expectOk(fn, label) {
 }
 
 // The pending-recruit flag was renamed by R7. Read whichever the engine offers
-// so a check about (say) the Crow reports "no worker was owed" rather than
-// silently reading undefined.
+// so a check about a recruit reports "no worker was owed" rather than silently
+// reading undefined.
 const recruitOwed = gs =>
   (gs.turnState.pendingStartIslandRecruit ?? gs.turnState.pendingRecruit ?? null);
 
@@ -340,28 +340,65 @@ check('R1a', 'lucky fish prices are per player — B pays 3 after A has placed t
   gs.players[0].coins = 50;
   gs.players[1].coins = 50;
 
+  // Prices come from the constant, not copies of it: BAL-14 moved the ladder
+  // from 3/5/7 to 3/4/5, and a check that bakes the numbers in fails for a
+  // balance change rather than a defect. What is under test here is that the
+  // track is PER PLAYER — R1c below guards the ladder's actual values.
+  const [first, second] = rules.LUCKY_FISH_COSTS;
+
   beginTurn(gs, 0);
   let before = gs.players[0].coins;
   spendLuckyFish(gs, MAIN_ACTIONS.BUILD_BRIDGE);
-  assert.strictEqual(before - gs.players[0].coins, 3, "P0's FIRST fish did not cost 3");
+  assert.strictEqual(before - gs.players[0].coins, first, `P0's FIRST fish did not cost ${first}`);
 
   beginTurn(gs, 0);
   before = gs.players[0].coins;
   spendLuckyFish(gs, MAIN_ACTIONS.BUILD_BRIDGE);
-  assert.strictEqual(before - gs.players[0].coins, 5, "P0's SECOND fish did not cost 5");
+  assert.strictEqual(before - gs.players[0].coins, second, `P0's SECOND fish did not cost ${second}`);
 
   beginTurn(gs, 1);
   before = gs.players[1].coins;
   spendLuckyFish(gs, MAIN_ACTIONS.BUILD_BRIDGE);
   assert.strictEqual(
     before - gs.players[1].coins,
-    3,
-    "P1's FIRST fish did not cost 3 — the price track is still shared across players"
+    first,
+    `P1's FIRST fish did not cost ${first} — the price track is still shared across players`
   );
 
   assert.strictEqual(gs.players[0].fishPlaced, 2, 'P0.fishPlaced should be 2');
   assert.strictEqual(gs.players[1].fishPlaced, 1, 'P1.fishPlaced should be 1');
   assert.strictEqual(gs.players[0].fish, 1, 'P0 should have 1 fish left in supply');
+});
+
+check('R1c', 'the printed Lucky Fish ladder is 3 / 4 / 5 and every rung is worth using', () => {
+  // The ONE place the ladder's values are written down; everything else reads
+  // rules.LUCKY_FISH_COSTS. If the ladder is ever re-pitched, this is the check
+  // that is supposed to fail.
+  assert.deepStrictEqual(
+    rules.LUCKY_FISH_COSTS, [3, 4, 5],
+    'the Lucky Fish ladder drifted from the BAL-14 values'
+  );
+
+  // BAL-14's actual point: no rung may cost more than the extra main action it
+  // buys, or that fish is dead weight nobody would ever spend — which is what
+  // made the BAL-13 sacrifice a non-decision at every price down to 4 coins.
+  // Valued the way the bot values them: an extra main action ~3 VP, a coin ~0.5.
+  const ACTION_VP = 3, COIN_VP = 0.5;
+  rules.LUCKY_FISH_COSTS.forEach((cost, i) => {
+    assert.ok(
+      cost * COIN_VP < ACTION_VP,
+      `fish rung ${i + 1} costs ${cost} coins (${cost * COIN_VP} VP) for a ~${ACTION_VP} VP action — `
+        + 'that rung is worth less than nothing to spend'
+    );
+  });
+
+  // Ascending, or the track is not a track.
+  for (let i = 1; i < rules.LUCKY_FISH_COSTS.length; i++) {
+    assert.ok(
+      rules.LUCKY_FISH_COSTS[i] > rules.LUCKY_FISH_COSTS[i - 1],
+      'the Lucky Fish ladder must ascend'
+    );
+  }
 });
 
 check('R1b', 'a festival returns fish AND resets fishPlaced to 0 for everyone present', () => {
@@ -393,94 +430,267 @@ check('R1b', 'a festival returns fish AND resets fishPlaced to 0 for everyone pr
 });
 
 // ===========================================================================
-// R2 — the Crow: 4+ VP to take, 4 VP charged on EVERY take, 2 coins at the
-// start of each of your turns while holding it, -10 VP at game end, and the
-// 12-coin buyback is deleted outright.
+// BAL-19 - TAKE COINS (5.5). The fifth MAIN ACTION: take rules.PROSPERITY.coins
+// and do nothing else with your main action. Your SIDE ACTION is untouched.
+//
+// This replaces BAL-17's "discard a private goal for coins", which is deleted,
+// which in turn replaced BAL-13's fish sacrifice, which replaced 7.3's Crow.
+// R2f is the check that no part of any of them survived.
+//
+// R2c is the one that matters most, and it is the mirror image of the check it
+// replaces. The old rule's whole design was that it was FREE; this one's whole
+// design is that it COSTS THE MAIN ACTION AND ONLY THE MAIN ACTION. The two ways
+// to get it wrong are to leave the side action open on a rule that should close
+// it (it should not), or to close the side action on a rule that must leave it
+// open (it must). Every measurement in balance-changes.md was taken with the
+// side action open.
+//
+// The numbers below come from rules.PROSPERITY.coins everywhere EXCEPT R2e,
+// which is the one place that asserts the printed value itself (the B7a pattern).
 // ===========================================================================
 
-check('R2a', 'taking the Crow below 4 VP is rejected', () => {
+check('R2a', 'taking coins pays out and spends the main action', () => {
   const gs = newGame(2);
   beginTurn(gs, 0);
-  gs.players[0].score = 3;
-  expectThrow(
-    () => takeCrowGoal(gs, 'coins3'),
-    'take the Crow on 3 VP',
-    /4|four|point|vp|score|enough/i
-  );
-  assert.strictEqual(gs.crowHolder, null, 'the Crow changed hands despite the rejection');
-  assert.strictEqual(gs.players[0].score, 3, 'the rejected take still altered the score');
 
-  gs.players[0].score = 4;
-  expectOk(() => takeCrowGoal(gs, 'coins3'), 'take the Crow on exactly 4 VP');
-});
+  const player = gs.players[0];
+  const coinsBefore = player.coins;
+  const opponentCoins = gs.players[1].coins;
+  const handBefore = player.privateGoals.length;
 
-check('R2b', 'the 4 VP cost is charged on every take, including a re-take', () => {
-  const gs = newGame(2);
-  gs.players[0].score = 10;
-  gs.players[1].score = 10;
+  expectOk(() => prosperity(gs), 'take coins');
 
-  beginTurn(gs, 0);
-  takeCrowGoal(gs, 'coins3');
-  assert.strictEqual(gs.players[0].score, 6, 'first take did not cost P0 4 VP');
-
-  beginTurn(gs, 1);
-  takeCrowGoal(gs, 'coins3');
-  assert.strictEqual(gs.players[1].score, 6, 'taking the Crow off P0 did not cost P1 4 VP');
-  assert.strictEqual(gs.players[0].score, 6, 'P0 lost VP when the Crow was taken away — it should cost them nothing');
-
-  beginTurn(gs, 0);
-  takeCrowGoal(gs, 'coins3');
-  assert.strictEqual(gs.players[0].score, 2, 'P0 RE-taking the Crow was free — 4 VP must be charged on every take');
-});
-
-check('R2c', 'holding the Crow pays 2 coins at the start of your NEXT turn, not this one', () => {
-  const gs = newGame(2);
-  gs.players[0].score = 10;
-  beginTurn(gs, 0);
-
-  const coinsBefore = gs.players[0].coins;
-  takeCrowGoal(gs, 'recruit2');   // recruit2 so the bonus does not add coins
+  // Read the payout from the constant rather than baking it in: a check that
+  // copies the number fails for a balance change rather than for a defect. What
+  // is under test is that the coins are PAID and the main action is SPENT.
   assert.strictEqual(
-    gs.players[0].coins,
-    coinsBefore,
-    'the Crow paid income on the very turn it was taken — income starts NEXT turn'
+    player.coins - coinsBefore, rules.PROSPERITY.coins,
+    `the ${rules.PROSPERITY.coins}-coin payout was not made `
+      + `(gained ${player.coins - coinsBefore})`
+  );
+  assert.strictEqual(gs.turnState.mainActionDone, true, 'the main action was not spent');
+
+  // Nothing else moved: this action touches the purse and the turn flag, and
+  // that is all.
+  assert.strictEqual(gs.players[1].coins, opponentCoins, "P1's purse moved");
+  assert.strictEqual(player.privateGoals.length, handBefore, 'the hand moved');
+});
+
+check('R2b', 'taking coins is once per turn, and comes back next turn', () => {
+  const gs = newGame(2);
+  beginTurn(gs, 0);
+
+  prosperity(gs);
+  expectThrow(() => prosperity(gs), 'a second Prosperity in the same turn');
+  assert.ok(
+    !getValidActions(gs, 0).some(a => a.type === 'prosperity'),
+    'getValidActions() still offers Prosperity after the main action is spent'
+  );
+  // No other main action is on the menu either - it really was the turn's one
+  // main action, not a free extra.
+  for (const t of ['bridge', 'pagoda', 'festival', 'move3']) {
+    assert.ok(
+      !getValidActions(gs, 0).some(a => a.type === t),
+      `${t} is still offered after Prosperity spent the main action`
+    );
+  }
+
+  beginTurn(gs, 0);
+  assert.ok(
+    getValidActions(gs, 0).some(a => a.type === 'prosperity'),
+    'Prosperity did not come back on a later turn'
+  );
+  expectOk(() => prosperity(gs), 'Prosperity on a LATER turn');
+});
+
+check('R2c', 'taking coins spends the MAIN action and leaves the SIDE action alone', () => {
+  const gs = newGame(2);
+  beginTurn(gs, 0);
+
+  prosperity(gs);
+
+  // THE criterion. A player who takes the money may still complete a goal or
+  // spend a Lucky Fish this turn. Closing the side action here would work, pass
+  // every other check in this file, and quietly be a different rule.
+  assert.strictEqual(
+    gs.turnState.sideActionDone, false,
+    'Prosperity spent the SIDE action - it is a main action and must not'
   );
 
-  const p1Before = gs.players[1].coins;
-  endTurn(gs);                    // -> P1's turn
-  assert.strictEqual(gs.players[1].coins, p1Before, 'P1 collected Crow income without holding the Crow');
-  assert.strictEqual(gs.players[0].coins, coinsBefore, 'P0 collected income on an opponent\'s turn');
-
-  endTurn(gs);                    // -> P0's turn: income is due now
-  assert.strictEqual(
-    gs.players[0].coins,
-    coinsBefore + 2,
-    'P0 holds the Crow but collected no income at the start of their next turn'
+  // It is available to a player with a board full of options, not only to a
+  // stuck one. The rule only works as a decision if a rich player is offered it
+  // and declines - see balance-changes.md.
+  const rich = newGame(2);
+  beginTurn(rich, 0);
+  rich.players[0].coins = 40;
+  assert.ok(
+    getValidActions(rich, 0).some(a => a.type === 'prosperity'),
+    'Prosperity is gated on being poor - it must be offered to everyone'
   );
 });
 
-check('R2d', 'the end-game Crow penalty is 10 VP', () => {
+check('R2d', 'a Lucky Fish cannot buy Prosperity', () => {
+  // 7.4: a fish buys a Bridge, a Pagoda or a Festival. Letting it buy Prosperity
+  // would be a coin loop - pay 3 for the fish, gain 3 back - and
+  // canTakeMainAction() waves a pending fish action through, so prosperity()
+  // reads the flag directly.
   const gs = newGame(2);
-  gs.players[0].score = 40;
-  gs.players[1].score = 40;
-  gs.crowHolder = 0;
-  gs.players[0].holdsKarasu = true;
-  // Neither player has any bridges, so the chain bonus is 0 for both and the
-  // only difference between them is the Crow.
-  const before = scores(gs);
+  beginTurn(gs, 0);
+
+  gs.turnState.mainActionDone = true;
+  gs.turnState.pendingLuckyFishAction = 'prosperity';
+
+  assert.ok(
+    !getValidActions(gs, 0).some(a => a.type === 'prosperity'),
+    'Prosperity is offered while a Lucky Fish action is pending'
+  );
+  expectThrow(() => prosperity(gs), 'Prosperity paid for by a Lucky Fish');
+});
+
+check('R2g', 'the Prosperity BUTTON dies with the main action, fish or no fish', () => {
+  // Dean, 26 July 2026: the engine was right and the button was wrong. The action
+  // column's own list of main actions was written out by hand and never gained
+  // 'prosperity' when BAL-19 added it, so the button stayed lit and clickable all
+  // turn — the player pressed it, prosperity() threw, and nothing happened. The
+  // list is now Object.values(rules.MAIN_ACTIONS), which is what this checks.
+  if (!boardRender || typeof boardRender.getActionUnavailableReason !== 'function') {
+    assert.fail('src/ui/board-render.js exports no getActionUnavailableReason()');
+  }
+  const reasonFor = (gs, id) => boardRender.getActionUnavailableReason(gs, id);
+
+  // The button reads player.isHuman, so the check needs a human seat.
+  const gs = createGame([
+    { isHuman: true, name: 'Human' },
+    { isHuman: false, name: 'Bot', aiDifficulty: 'easy' },
+  ]);
+  beginTurn(gs, 0);
+
+  assert.strictEqual(reasonFor(gs, 'prosperity'), null,
+    'Prosperity is unavailable on a fresh turn');
+
+  prosperity(gs);
+  assert.ok(reasonFor(gs, 'prosperity'),
+    'the Prosperity button is still live after taking the coins');
+
+  // Any main action spends the turn, so Prosperity must go with it.
+  beginTurn(gs, 0);
+  gs.turnState.mainActionDone = true;
+  assert.ok(reasonFor(gs, 'prosperity'),
+    'the Prosperity button is still live after another main action');
+
+  // R2d in the UI: a pending fish must not reopen Prosperity, or the button
+  // offers a click that prosperity() throws on.
+  gs.turnState.pendingLuckyFishAction = 'prosperity';
+  assert.ok(reasonFor(gs, 'prosperity'),
+    'a pending Lucky Fish reopened the Prosperity button');
+
+  // ...while still reopening the actions a fish may actually buy (B8).
+  gs.turnState.pendingLuckyFishAction = 'move3';
+  assert.notStrictEqual(reasonFor(gs, 'move3'), 'Main action already taken this turn',
+    'a paid-for Lucky Fish action is refused as "already taken"');
+
+  // And it comes back next turn.
+  gs.turnState.pendingLuckyFishAction = null;
+  beginTurn(gs, 0);
+  assert.strictEqual(reasonFor(gs, 'prosperity'), null,
+    'Prosperity did not come back on the next turn');
+});
+
+check('R2e', 'the printed terms: 3 coins, a main action, no per-game cap', () => {
+  // The ONE place the value itself is written down; everything else reads
+  // rules.PROSPERITY.coins. If the price is ever re-pitched, this is the check
+  // that is supposed to fail.
+  assert.strictEqual(rules.PROSPERITY.coins, 3, 'Prosperity should pay 3 coins');
+
+  // 3 coins is the first Lucky Fish rung, deliberately: the rescue buys back
+  // exactly one action and nothing more. If the fish ladder is re-priced without
+  // revisiting this, the rescue silently stops rescuing.
+  assert.strictEqual(
+    rules.PROSPERITY.coins, rules.LUCKY_FISH_COSTS[0],
+    `Prosperity pays ${rules.PROSPERITY.coins} but the first fish rung costs `
+      + `${rules.LUCKY_FISH_COSTS[0]} - BAL-19 priced them to match`
+  );
+
+  // It is on the MAIN action list, which is what makes it cost a turn.
+  assert.strictEqual(
+    rules.MAIN_ACTIONS.PROSPERITY, 'prosperity',
+    'Prosperity is missing from rules.MAIN_ACTIONS'
+  );
+  assert.ok(
+    !Object.values(rules.SIDE_ACTIONS).includes('prosperity'),
+    'Prosperity is listed as a SIDE action'
+  );
+
+  // No per-game cap anywhere on the player: the gate is turnState.mainActionDone
+  // and nothing else. A counter used as a LIMIT would be a rule change.
+  const gs = newGame(2);
+  for (const player of gs.players) {
+    for (const key of ['prosperityUsed', 'prosperityRemaining', 'coinsTaken']) {
+      assert.ok(!(key in player), `${player.name}.${key} exists - a per-game cap crept in`);
+    }
+  }
+});
+
+check('R2f', 'the Crow, the fish sacrifice AND the goal bin are gone entirely', () => {
+  // Three rescue valves have now been deleted in turn: 7.3's Crow (BAL-13), the
+  // fish sacrifice that replaced it (BAL-17), and the private-goal bin that
+  // replaced that (BAL-19). Anything still exported or still seeded on a player
+  // is a half-removal, which is worse than either state.
+  for (const name of ['takeCrowGoal', 'spendCoinsReturnCrow', 'sacrificeFish',
+                      'discardPrivateGoal']) {
+    assert.strictEqual(
+      typeof engine[name], 'undefined',
+      `${name}() is still exported from src/engine/game.js`
+    );
+  }
+  assert.strictEqual(rules.CROW, undefined, 'rules.CROW survives');
+  assert.strictEqual(rules.crowPenalty, undefined, 'rules.crowPenalty() survives');
+  assert.strictEqual(rules.FISH_SACRIFICE, undefined, 'rules.FISH_SACRIFICE survives');
+  assert.strictEqual(rules.GOAL_DISCARD_COINS, undefined, 'rules.GOAL_DISCARD_COINS survives');
+
+  const gs = newGame(2);
+  assert.ok(!('crowHolder' in gs), 'gameState.crowHolder still exists');
+  assert.ok(
+    !('goalDiscardDone' in gs.turnState),
+    'turnState.goalDiscardDone survives - the gate on a deleted action'
+  );
+  for (const player of gs.players) {
+    for (const key of ['crows', 'holdsKarasu', 'fishSacrificed', 'privateGoalsDiscarded']) {
+      assert.ok(!(key in player), `${player.name}.${key} still exists`);
+    }
+    // fishMax is deliberately KEPT (private goals #26 and #28 read it), and with
+    // nothing left to lower it, it must equal the starting count for everyone.
+    assert.strictEqual(
+      player.fishMax, rules.STARTING_RESOURCES.fish,
+      `${player.name}.fishMax is ${player.fishMax} - nothing should move it any more`
+    );
+  }
+
+  // The action offered in their place, and nothing left behind on the menu.
+  const offered = getValidActions(gs, 0).map(a => a.type);
+  for (const dead of [/crow/i, /sacrific/i, /discard/i]) {
+    assert.ok(
+      !offered.some(t => dead.test(t)),
+      `getValidActions() still offers ${offered.filter(t => dead.test(t)).join(', ')}`
+    );
+  }
+  assert.ok(offered.includes('prosperity'), 'Prosperity is not offered at all');
+
+  // Exactly ONE offer - it takes no parameters, so a list of them would mean the
+  // menu is being built per card or per island by mistake.
+  assert.strictEqual(
+    offered.filter(t => t === 'prosperity').length, 1,
+    'Prosperity is offered more than once'
+  );
+
+  // No end-game penalty field on the breakdown the end screen renders.
   calculateFinalScores(gs);
-  const gained = delta(before, scores(gs));
-
-  assert.strictEqual(gained[1], 0, `P1 holds nothing but moved by ${gained[1]} VP`);
-  assert.strictEqual(gained[0], -10, `the Crow holder lost ${-gained[0]} VP at game end, expected 10`);
-});
-
-check('R2e', 'the 12-coin Crow buyback is gone (spendCoinsReturnCrow is not exported)', () => {
-  assert.strictEqual(
-    typeof engine.spendCoinsReturnCrow,
-    'undefined',
-    'spendCoinsReturnCrow() is still exported from src/engine/game.js — R2 deletes the buyback entirely'
-  );
+  for (const player of gs.players) {
+    assert.strictEqual(
+      player.endGame.crowPenalty, undefined,
+      `${player.name}.endGame.crowPenalty survives - the end screen row is deleted`
+    );
+  }
 });
 
 // ===========================================================================
@@ -715,17 +925,22 @@ check('R7a', 'a water-reward worker is offered the two islands the new bridge co
   // happens to run over a `W` tile, with a P0 worker on one end. Handing
   // buildBridge() the bare bonus cell instead just trips the geometry check
   // (§5.1) and tests nothing about the water reward.
+  //
+  // BAL-8 draws the starter island at random, so which connections P0 can build
+  // from varies game to game — requiring a W-crossing lane to sit next to the
+  // drawn start failed on roughly a quarter of draws. Find the geometry first,
+  // then seat a worker on it.
   let conn = null;
   let lane = null;
   for (const c of gs.board.connections) {
-    const hasWorker = (gs.islands[c.from].workers[0] || 0) > 0
-      || (gs.islands[c.to].workers[0] || 0) > 0;
-    if (!hasWorker) continue;
     const crossing = getBridgeLanes(gs, c.id)
       .find(cells => cells.some(cell => wCells.has(`${cell.x},${cell.y}`)));
     if (crossing) { conn = c; lane = crossing; break; }
   }
-  assert.ok(conn, 'harness bug: no lane P0 can build at setup crosses a W tile');
+  assert.ok(conn, 'harness bug: no lane on this board crosses a W tile at all');
+  if ((gs.islands[conn.from].workers[0] || 0) === 0 && (gs.islands[conn.to].workers[0] || 0) === 0) {
+    gs.islands[conn.from].workers[0] = 1;
+  }
 
   const toBefore = gs.islands[conn.to].workers[0] || 0;
   const fromBefore = gs.islands[conn.from].workers[0] || 0;
@@ -856,10 +1071,21 @@ check('R12c', 'opponents\' workers count towards the room a recruit reward has',
   );
 });
 
-check('R7b', 'the Crow recruit bonus is owed to a START island', () => {
+check('R7b', 'the two recruit flags start clean and stay distinct', () => {
+  // R7 renamed pendingRecruit and split the destinations in two: a start-island
+  // debt and a bridge-island debt, which are never interchangeable. BAL-13
+  // deleted the §7.3 side action that used to be the start-island source, so a
+  // pagoda tile's overflow (R12) is the only one left — but the SHAPE of the two
+  // flags is what this checks, and every recruit path in the game depends on it.
   const gs = newGame(2);
+  clearWorkers(gs);
+  const islandId = gs.board.islands.find(i => !i.isStarter).id;
+  gs.islands[islandId].tile = {
+    isStarter: false, size: 'small', vp: 1, image: 'island_small_1.png',
+    reward: { type: 'recruit', amount: 2 },
+  };
+  setWorkers(gs, islandId, { 0: 2, 1: 2 });    // full: cap 4, so both overflow
   beginTurn(gs, 0);
-  gs.players[0].score = 20;
 
   assert.strictEqual(
     gs.turnState.pendingStartIslandRecruit,
@@ -868,11 +1094,11 @@ check('R7b', 'the Crow recruit bonus is owed to a START island', () => {
   );
   assert.strictEqual(gs.turnState.pendingBridgeRecruit, null, 'turnState.pendingBridgeRecruit should start as null');
 
-  takeCrowGoal(gs, 'recruit2');
+  buildPagoda(gs, islandId);
   assert.strictEqual(
     gs.turnState.pendingStartIslandRecruit,
     2,
-    'the Crow "recruit 2" bonus did not owe 2 workers on a start island'
+    'a recruit reward with no room on its own island did not owe 2 workers on a start island'
   );
 
   assert.strictEqual(
@@ -1233,7 +1459,12 @@ check('B3', 'the firefly bonus counts workers on the festival island too', () =>
   clearWorkers(gs);
   const { conn, festival, neighbour } = pickFestivalConnection(gs);
 
+  // The rates come from the constants, not from copies of them: BAL-4 changed
+  // both the tile ladder and the Firefly rate, and a check that hard-codes the
+  // arithmetic just has to be rewritten every time the balance moves. What is
+  // under test here is WHICH WORKERS COUNT, not what they are worth.
   const vp = 2;
+  const perWorker = rules.FESTIVAL.fireflyBonusPerWorker;
   setTile(gs, festival, { size: 'small', vp });
   setWorkers(gs, festival, { 0: 2, 1: 1 });   // 3 workers on the island itself
   setWorkers(gs, neighbour, { 1: 2 });        // 2 more one bridge away
@@ -1245,16 +1476,49 @@ check('B3', 'the firefly bonus counts workers on the festival island too', () =>
   holdFestival(gs, festival);
   const gained = delta(before, scores(gs));
 
-  // P0: 2 workers + 1 floor + 1 bridge = 4 pieces x 2 VP = 8
-  // Firefly (caller only): (3 workers here + 2 next door) x 2 VP = 10
-  // P1: 1 worker x 2 VP = 2
+  // P0: 2 workers + 1 floor + 1 bridge = 4 pieces, at the tile rate
+  // Firefly (caller only): 3 workers here + 2 next door, at the flat rate
+  const expectedIsland = 4 * vp;
+  const expectedFirefly = (3 + 2) * perWorker;
   assert.strictEqual(
     gained[0],
-    18,
-    `the caller gained ${gained[0]} VP, expected 18 (8 island + 10 firefly). ` +
-      `${gained[0] === 12 ? 'The 6 VP for the 3 workers on the festival island itself is missing.' : ''}`
+    expectedIsland + expectedFirefly,
+    `the caller gained ${gained[0]} VP, expected ${expectedIsland + expectedFirefly} ` +
+      `(${expectedIsland} island + ${expectedFirefly} firefly). ` +
+      `${gained[0] === expectedIsland + 2 * perWorker ? 'The 3 workers on the festival island itself are missing from the Firefly Bonus.' : ''}`
   );
-  assert.strictEqual(gained[1], 2, `P1 gained ${gained[1]} VP, expected 2 (1 worker x 2 VP)`);
+  assert.strictEqual(gained[1], vp, `P1 gained ${gained[1]} VP, expected ${vp} (1 worker at the tile rate)`);
+});
+
+// ===========================================================================
+// BAL-4 — the tile ladder and the size table must agree.
+//
+// Festival scoring reads the TILE's `vp`, but the bots, the renderer and the
+// festival-eligibility rules read ISLAND_SIZES.vpPerPiece. Nothing forces the
+// two to match, so a half-applied balance change would silently pay one rate
+// and display another.
+// ===========================================================================
+
+check('BAL-4', 'every island tile scores exactly its size\'s vpPerPiece (flat 1 / 2 / 4)', () => {
+  assert.deepStrictEqual(
+    Object.fromEntries(Object.entries(rules.ISLAND_SIZES).map(([s, v]) => [s, v.vpPerPiece])),
+    { small: 1, medium: 2, large: 4 },
+    'ISLAND_SIZES.vpPerPiece drifted from the BAL-4a 1/2/4 ladder'
+  );
+  for (const [size, variants] of Object.entries(ISLAND_TILES)) {
+    const expected = rules.ISLAND_SIZES[size].vpPerPiece;
+    for (const tile of variants) {
+      assert.strictEqual(
+        tile.vp, expected,
+        `${tile.image} prints ${tile.vp} VP but a ${size} island is worth ${expected} — ` +
+          `boards.js and rules.js disagree, so festivals and the UI would show different rates`
+      );
+    }
+  }
+  assert.strictEqual(
+    rules.FESTIVAL.fireflyBonusPerWorker, 2,
+    'the Firefly Bonus drifted from the BAL-23 rate of 2 VP per worker'
+  );
 });
 
 // ===========================================================================
@@ -1302,30 +1566,51 @@ check('B5', 'the Sorin supply is 6/8/10/12/15 for 2/3/4/5/6 players', () => {
 // everybody began on 4 in supply instead of 8 and ran dry after two recruits.
 // ===========================================================================
 
-check('SETUP', 'each player starts with 4 workers on the board and 8 in the personal supply', () => {
-  const { workerOnBoard, workersInSupply } = rules.STARTING_RESOURCES;
+check('SETUP', 'starting workers match the starter count and the two-player split', () => {
+  const { workerOnBoard, workersInSupply, startWorkersFirstSeat } = rules.STARTING_RESOURCES;
   assert.strictEqual(
     workerOnBoard + workersInSupply, 12,
     `STARTING_RESOURCES splits ${workerOnBoard} + ${workersInSupply} workers, which is not the 12 a player owns`
   );
 
-  for (const playerCount of [2, 4, 6]) {
+  // BAL-8: starters are DRAWN, one on the small board and two on the big one,
+  // so this asserts the count rather than the identity of S1/S2.
+  const expectedStarters = { 2: 1, 3: 1, 4: 2, 6: 2 };
+
+  for (const playerCount of [2, 3, 4, 6]) {
     const gs = newGame(playerCount);
     const starters = gs.board.islands.filter(i => gs.islands[i.id].isStarter);
-    assert.strictEqual(starters.length, 2, `board ${gs.board.name} has ${starters.length} starter islands, expected 2`);
+    assert.strictEqual(
+      starters.length, expectedStarters[playerCount],
+      `${playerCount}p on ${gs.board.name} drew ${starters.length} starter islands, expected ${expectedStarters[playerCount]}`
+    );
+    assert.strictEqual(
+      starters.length, gs.board.starterCount,
+      `${gs.board.name} drew ${starters.length} starters but declares starterCount ${gs.board.starterCount}`
+    );
 
     for (const player of gs.players) {
       const onBoard = Object.values(gs.islands)
         .reduce((sum, island) => sum + (island.workers[player.id] || 0), 0);
 
-      assert.strictEqual(onBoard, workerOnBoard,
-        `${playerCount}p: ${player.name} starts with ${onBoard} workers on the board, expected ${workerOnBoard}`);
-      for (const starter of starters) {
-        assert.strictEqual(gs.islands[starter.id].workers[player.id], 2,
-          `${playerCount}p: ${player.name} has ${gs.islands[starter.id].workers[player.id]} workers on ${starter.id}, expected 2`);
-      }
-      assert.strictEqual(player.workersInPersonalSupply, workersInSupply,
-        `${playerCount}p: ${player.name} starts with ${player.workersInPersonalSupply} workers in supply, expected ${workersInSupply}`);
+      // BAL-9: the worker progression by seat applies only where there is a
+      // SINGLE starter island (the 12-island board). With two starters extra
+      // workers dilute across both and the progression backfires, so those
+      // counts place the flat workerOnBoard — see the note in createGame().
+      const expectedOnBoard = starters.length === 1
+        ? startWorkersFirstSeat + player.id
+        : workerOnBoard;
+      assert.strictEqual(onBoard, expectedOnBoard,
+        `${playerCount}p: ${player.name} (seat ${player.id}) starts with ${onBoard} workers on the board, expected ${expectedOnBoard}`);
+
+      // Every starting worker is on a STARTER island, never anywhere else.
+      const offStarter = Object.values(gs.islands)
+        .filter(i => !i.isStarter)
+        .reduce((sum, i) => sum + (i.workers[player.id] || 0), 0);
+      assert.strictEqual(offStarter, 0,
+        `${playerCount}p: ${player.name} starts with ${offStarter} workers off the starter island(s)`);
+
+      // A player always OWNS 12, however the split falls.
       assert.strictEqual(onBoard + player.workersInPersonalSupply, 12,
         `${playerCount}p: ${player.name} owns ${onBoard + player.workersInPersonalSupply} workers in total, expected 12`);
     }
@@ -1336,7 +1621,7 @@ check('SETUP', 'each player starts with 4 workers on the board and 8 in the pers
 // B6 — the 12-island (2-3 player) game deals Small 4 / Medium 3 / Large 3.
 // ===========================================================================
 
-check('B6', 'a 2-3 player game deals 4 small, 3 medium and 3 large island tiles', () => {
+check('B6', 'a 2-3 player game deals 5 small, 3 medium and 3 large island tiles', () => {
   for (const playerCount of [2, 3]) {
     const gs = newGame(playerCount);
     assert.strictEqual(gs.board.name, '12-island', `${playerCount}p should use the 12-island board`);
@@ -1348,21 +1633,66 @@ check('B6', 'a 2-3 player game deals 4 small, 3 medium and 3 large island tiles'
     }
     assert.deepStrictEqual(
       counts,
-      { small: 4, medium: 3, large: 3 },
-      `${playerCount}p dealt ${JSON.stringify(counts)}, expected {"small":4,"medium":3,"large":3}`
+      { small: 5, medium: 3, large: 3 },
+      // BAL-8: the small board dropped from two starters to one, and the freed
+      // position takes an extra Small tile — 11 tiles for 11 non-starter islands.
+      `${playerCount}p dealt ${JSON.stringify(counts)}, expected {"small":5,"medium":3,"large":3}`
     );
   }
 });
 
 // ===========================================================================
-// B7 — both boards use the same chain table: 4/6/8/10/12/14 -> 5/10/15/20/30/40.
+// B7 — the island-group ladder (BAL-20, Dean 26 July 2026).
+//
+// REVERTED to the ladders printed on the two boards. BAL-2 raised the floor to 6
+// and BAL-5 rescaled the rungs, both measured against the longest simple PATH;
+// BAL-15 then redefined the number as the largest connected GROUP, which runs
+// about two islands larger for the same network, and the ladders never moved.
+// Re-measured against the group rule the printed originals are the better fit,
+// so both are back:
+//   12-island: 4/6/8/9/10/12  -> 5/10/15/20/30/40
+//   18-island: 4/6/8/10/12/14 -> 5/10/15/20/30/40
+// The check asserts the printed constants AND that calculateFinalScores() pays
+// exactly what the board's own table says, so the two can never drift apart.
 // ===========================================================================
 
-check('B7', 'a 10-island chain scores 20 and a 12-island chain scores 30 on both boards', () => {
+check('B7a', 'the printed group ladders are the originals and start at 4 islands', () => {
+  assert.deepStrictEqual(
+    boards.BOARD_12.chainBonusTable,
+    [[4, 5], [6, 10], [8, 15], [9, 20], [10, 30], [12, 40]],
+    '12-island group table drifted from the printed ladder'
+  );
+  assert.deepStrictEqual(
+    boards.BOARD_18.chainBonusTable,
+    [[4, 5], [6, 10], [8, 15], [10, 20], [12, 30], [14, 40]],
+    '18-island group table drifted from the printed ladder'
+  );
+  // A group shorter than the first rung pays nothing on either board.
+  for (const board of [boards.BOARD_12, boards.BOARD_18]) {
+    for (const short of [0, 1, 2, 3]) {
+      const paid = scoring.getChainBonus({ board }, short);
+      assert.strictEqual(paid, 0, `${board.name}: a ${short}-island group paid ${paid}, expected 0`);
+    }
+  }
+  // The 18-island top rung reads "14" and the printed board says "14+": anything
+  // above it takes the same 40 VP, because getChainBonus() keeps the highest
+  // threshold reached rather than requiring an exact match.
+  for (const big of [15, 16, 17, 18]) {
+    assert.strictEqual(
+      scoring.getChainBonus({ board: boards.BOARD_18 }, big), 40,
+      `an ${big}-island group should still score the 14+ rung`
+    );
+  }
+});
+
+check('B7', 'a chain scores exactly what its own board\'s table prints', () => {
   const problems = [];
   for (const playerCount of [2, 4]) {
-    for (const [chainIslands, tableBonus] of [[10, 20], [12, 30]]) {
+    for (const chainIslands of [6, 8, 10, 12]) {
       const gs = newGame(playerCount);
+      // The expectation comes from the board in play, not from a copy of the
+      // table kept here — the two tables differ since BAL-2.
+      const tableBonus = scoring.getChainBonus(gs, chainIslands);
       clearWorkers(gs);
       const path = findIslandPath(gs, chainIslands);
       for (const cid of path.connectionIds) addBridge(gs, cid, 0);
@@ -1386,6 +1716,58 @@ check('B7', 'a 10-island chain scores 20 and a 12-island chain scores 30 on both
     }
   }
   assert.strictEqual(problems.length, 0, problems.join(' | '));
+});
+
+// ===========================================================================
+// B7b — BAL-15: the end-game number is the size of the largest CONNECTED GROUP
+// of islands, not the longest route through them. The fixture is a "T": a
+// 4-island path plus a spur hanging off an interior island. The longest simple
+// path through that shape is 4 islands; the group is 5. Assert 5.
+// ===========================================================================
+
+check('B7b', 'end-game islands are the largest connected group, not the longest route', () => {
+  const gs = newGame(2);
+  clearWorkers(gs);
+
+  const adj = adjacency(gs);
+  const path = findIslandPath(gs, 4);
+  const onPath = new Set(path.islands);
+
+  // A spur off an INTERIOR island of the path (index 1 or 2), so it cannot
+  // simply extend the route.
+  let spur = null;
+  for (const idx of [1, 2]) {
+    const hub = path.islands[idx];
+    for (const [next, cid] of adj[hub] || []) {
+      if (!onPath.has(next)) { spur = cid; break; }
+    }
+    if (spur) break;
+  }
+  assert.ok(spur, `harness bug: no spur off the interior of the path on ${gs.board.name}`);
+
+  for (const cid of [...path.connectionIds, spur]) addBridge(gs, cid, 0);
+
+  const measured = scoring.getIslandGroupSize(gs, 0);
+  assert.strictEqual(
+    measured, 5,
+    `a 4-island path with a spur is a group of 5 islands, but scoring reports ${measured} ` +
+      `(4 would mean the longest-path rule is still in force)`
+  );
+
+  // Two SEPARATE groups score only the bigger one — they are not added together.
+  const g2 = newGame(2);
+  clearWorkers(g2);
+  const first = findIslandPath(g2, 4);
+  const firstIslands = new Set(first.islands);
+  const second = Object.keys(adjacency(g2))
+    .flatMap(node => (adjacency(g2)[node] || []).map(([next, cid]) => ({ node, next, cid })))
+    .find(e => !firstIslands.has(e.node) && !firstIslands.has(e.next));
+  assert.ok(second, `harness bug: no disjoint second connection on ${g2.board.name}`);
+  for (const cid of [...first.connectionIds, second.cid]) addBridge(g2, cid, 0);
+  assert.strictEqual(
+    scoring.getIslandGroupSize(g2, 0), 4,
+    'a separate 2-island group must not be added to the 4-island one — only the largest group counts'
+  );
 });
 
 // ===========================================================================
@@ -1419,7 +1801,7 @@ check('B8', 'a Lucky Fish may buy a Move 3 as its extra main action', () => {
 
 // ===========================================================================
 // B9 — final ranking: most VP wins, tie-break on coins, and the end screen
-// shows the chain/Crow detail the engine must record.
+// shows the chain detail the engine must record.
 // ===========================================================================
 
 check('B9a', 'a VP tie at game end is broken by coins', () => {
@@ -1459,28 +1841,51 @@ check('B9a', 'a VP tie at game end is broken by coins', () => {
   );
 });
 
-check('B9b', 'final scoring records the per-player chain and Crow detail', () => {
+check('B9b', 'final scoring records the per-player chain detail', () => {
   const gs = newGame(2);
   const path = findIslandPath(gs, 6);
   for (const cid of path.connectionIds) addBridge(gs, cid, 0);
-  gs.players[1].holdsKarasu = true;
-  gs.crowHolder = 1;
 
   calculateFinalScores(gs);
 
   for (const player of gs.players) {
     const detail = player.endGame;
     assert.ok(detail, `player ${player.name} has no endGame detail after final scoring`);
-    for (const key of ['chainLength', 'chainBonus', 'longestChainBonus', 'crowPenalty']) {
+    // BAL-13 removed a fourth field, an end-game VP penalty, with the §7.3 side
+    // action that charged it — see R2f. These three are the whole breakdown now.
+    for (const key of ['chainLength', 'chainBonus', 'longestChainBonus']) {
       assert.strictEqual(typeof detail[key], 'number', `${player.name}.endGame.${key} is not a number`);
     }
   }
   assert.strictEqual(gs.players[0].endGame.chainLength, 6, "P0's recorded chain length is wrong");
-  assert.strictEqual(gs.players[0].endGame.chainBonus, 10, "a 6-island chain is worth 10 VP");
+  // What is under test is that the breakdown is RECORDED, not what the ladder
+  // pays — so the expectation reads the board's own table rather than a copy of
+  // it. B7a is the check that guards the printed values themselves.
+  const expectedBonus = scoring.getChainBonus(gs, 6);
+  assert.strictEqual(
+    gs.players[0].endGame.chainBonus,
+    expectedBonus,
+    `a 6-island chain recorded ${gs.players[0].endGame.chainBonus} VP but the board's table pays ${expectedBonus}`
+  );
   assert.strictEqual(gs.players[0].endGame.longestChainBonus, 15, 'P0 has the only chain and should hold the +15');
-  assert.strictEqual(gs.players[1].endGame.crowPenalty, 10, 'the Crow holder\'s recorded penalty should be 10');
-  assert.strictEqual(gs.players[0].endGame.crowPenalty, 0, 'a player without the Crow should record a 0 penalty');
 });
+
+/**
+ * A connection with 3+ bridge lanes, with P0 seated on one end.
+ *
+ * BAL-8 draws the starter island at random, so a fixture can no longer assume
+ * P0 happens to stand next to the geometry it wants to test — "a 3-lane
+ * connection P0 already has a worker on" failed on roughly half of all draws.
+ * This finds the geometry first and then puts a worker there.
+ */
+function threeLaneConnection(gs) {
+  const conn = gs.board.connections.find(c => engine.getBridgeLanes(gs, c.id).length >= 3);
+  assert.ok(conn, 'harness bug: this board has no connection with 3 bridge lanes at all');
+  if ((gs.islands[conn.from].workers[0] || 0) === 0 && (gs.islands[conn.to].workers[0] || 0) === 0) {
+    gs.islands[conn.from].workers[0] = 1;
+  }
+  return conn;
+}
 
 // ===========================================================================
 // B10 — up to 3 bridges may connect the same pair of islands. A 4th is illegal,
@@ -1492,12 +1897,7 @@ check('B10a', 'three bridges may share a connection and a fourth is rejected', (
   gs.players[0].coins = 60;
   beginTurn(gs, 0);
 
-  // A connection P0 can legally build on, with at least 3 lanes.
-  const conn = gs.board.connections.find(c => {
-    const hasWorker = (gs.islands[c.from].workers[0] || 0) > 0 || (gs.islands[c.to].workers[0] || 0) > 0;
-    return hasWorker && engine.getBridgeLanes(gs, c.id).length >= 3;
-  });
-  assert.ok(conn, 'harness bug: no 3-lane connection is buildable by P0 at setup');
+  const conn = threeLaneConnection(gs);
 
   for (let i = 1; i <= 3; i++) {
     expectOk(() => buildBridge(gs, conn.id), `bridge #${i} on ${conn.id}`);
@@ -1532,11 +1932,7 @@ check('B10b', 'getValidActions() keeps offering a connection until it holds 3 br
   gs.players[0].coins = 60;
   beginTurn(gs, 0);
 
-  const conn = gs.board.connections.find(c => {
-    const hasWorker = (gs.islands[c.from].workers[0] || 0) > 0 || (gs.islands[c.to].workers[0] || 0) > 0;
-    return hasWorker && engine.getBridgeLanes(gs, c.id).length >= 3;
-  });
-  assert.ok(conn, 'harness bug: no 3-lane connection is buildable by P0 at setup');
+  const conn = threeLaneConnection(gs);
 
   const offered = () => getValidActions(gs, 0).some(a => a.type === 'bridge' && a.connectionId === conn.id);
 

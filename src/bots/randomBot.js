@@ -17,9 +17,9 @@ import { getValidActions } from '../engine/game.js';
 import {
   filterByTurnState,
   planWorkerMoves,
-  canTakeCrow,
-  planLuckyFish,
+  planExtraMainActions,
 } from './heuristicBot.js';
+import { LUCKY_FISH_COSTS } from '../engine/rules.js';
 
 export async function decideAction(gameState, playerId) {
   const candidates = filterByTurnState(gameState, getValidActions(gameState, playerId));
@@ -61,21 +61,31 @@ function flesh(gameState, action, playerId) {
     case 'completePrivateGoal':
       return { ...action };
 
-    case 'crow':
-    case 'takeCrow':
-    case 'crowGoal':
-      // R2: 4+ VP to take it at all, and 4 VP charged on EVERY take. There is
-      // no buyback, so a bot below the entry requirement simply cannot take it.
-      if (!canTakeCrow(gameState, playerId)) return null;
-      return { ...action, bonusChoice: Math.random() < 0.5 ? 'recruit2' : 'coins3' };
+    // BAL-19: Prosperity (§5.5) carries no parameters at all — it is the main
+    // action and the engine adds the coins itself.
+    case 'prosperity':
+      return { ...action };
 
     case 'luckyFish':
     case 'spendLuckyFish': {
       // R1: priced off this player's own fishPlaced (3/5/7), not a board track.
       // B8: Move 3 is a legal target alongside Bridge / Pagoda / Festival.
-      const plan = planLuckyFish(gameState, playerId);
-      if (!plan) return null;
-      return { ...action, extraMainAction: action.extraMainAction || plan.extraMainAction };
+      //
+      // The fish and the action it pays for are applied together, so the action
+      // has to be chosen and fleshed out here - a fish with nothing attached
+      // leaves the entitlement standing (see the `luckyFish` case in
+      // executeAction()). The pick is uniform over the candidates that are still
+      // legal once the fish's own coins are gone, which is the random bot's whole
+      // brief; the heuristic bot takes the best of the same list.
+      const player = gameState.players[playerId];
+      const cost = LUCKY_FISH_COSTS[player.fishPlaced || 0];
+      if (cost === undefined || player.coins < cost || (player.fish || 0) <= 0) return null;
+
+      const options = planExtraMainActions(gameState, playerId, cost);
+      if (options.length === 0) return null;
+
+      const extra = options[Math.floor(Math.random() * options.length)];
+      return { ...action, extraMainAction: extra.type, extraAction: extra.action };
     }
 
     default:

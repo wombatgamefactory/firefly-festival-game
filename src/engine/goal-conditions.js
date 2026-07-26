@@ -368,12 +368,14 @@ const ISLAND_METRICS = {
   // Majority Rule / Starter Dominance: 1 if the player has STRICTLY the most
   // workers here.
   //
-  // Deliberately stricter than the engine's island-majority rule, where ties
-  // qualify. Both cards say "have MOST meeples", and setup gives every player 2
-  // workers on each starter island — so if ties counted, card #18 "Starter
-  // Dominance" would be claimable by everyone on turn 1 for a free 10 VP.
-  // "Most" is therefore read as "more than anyone else". Flagged for Dean as
-  // Q15: the festival majority rule and the goal-card wording genuinely differ.
+  // Ties do NOT qualify. Both cards say "have MOST meeples", and setup gives
+  // every player 2 workers on each starter island — so if ties counted, card
+  // #18 "Starter Dominance" would be claimable by everyone on turn 1 for a free
+  // 10 VP. "Most" is therefore read as "more than anyone else".
+  //
+  // This is now the ONLY majority test left in the game: BAL-18 deleted the
+  // festival's. It counts WORKERS only, not the festival's wider piece pool, so
+  // do not repoint it at getIslandPieceCounts().
   workerMajority(gameState, playerId, island) {
     const workers = island.workers || {};
     const own = workers[playerId] || 0;
@@ -516,15 +518,35 @@ const PLAYER_METRICS = {
     return sizes.size;
   },
 
-  // Fishy: how many of this player's own three fish are in the Palace.
-  // R1: the Lucky Fish track is PER PLAYER, so this is simply their own
-  // `fishPlaced` counter — there is no shared 3-slot board track to search, and
-  // "have all 3 fish in the Palace" is fishPlaced >= 3. A festival returns the
-  // fish and resets the counter, so the card has to be claimed while they are
-  // still spent.
-  luckyFishSlots(gameState, playerId) {
+  // Fishy: 1 when ALL of this player's own fish are in the Palace.
+  //
+  // R1: the Lucky Fish track is PER PLAYER, so "in the Palace" is simply their
+  // own `fishPlaced` counter — there is no shared 3-slot board track to search.
+  // A festival returns the fish and resets the counter, so the card has to be
+  // claimed while they are still spent.
+  //
+  // BAL-13: relative to `player.fishMax`, not to a literal 3 — the card says "all
+  // of your fish" and that is what it checks. Read as a boolean rather than as a
+  // count, because "all of them" is the claim and the threshold is per player —
+  // `fishPlaced >= 3` cannot express that, and a condition cannot carry a
+  // per-player value (conditions are printed card data).
+  //
+  // BAL-17 deleted the rule that could lower `fishMax`, so this is the same test
+  // as a literal 3 today. KEPT: the card text is Dean's wording, and this is what
+  // makes it correct rather than lucky if the fish count ever varies again.
+  //
+  // `fishMax` is absent on a hand-built or pre-BAL-13 state, so it falls back to
+  // the standing invariant `fish + fishPlaced` — every fish a player owns is
+  // either in their supply or in the Palace — rather than importing a constant.
+  allFishInPalace(gameState, playerId) {
     const player = (gameState.players || []).find(p => samePlayer(p.id, playerId));
-    return (player && player.fishPlaced) || 0;
+    if (!player) return 0;
+    const placed = player.fishPlaced || 0;
+    const max = typeof player.fishMax === 'number'
+      ? player.fishMax
+      : (player.fish || 0) + placed;
+    if (max <= 0) return 0;
+    return placed >= max ? 1 : 0;
   },
 
   // Corner to Corner: 1 if own bridges form a continuous path between the two

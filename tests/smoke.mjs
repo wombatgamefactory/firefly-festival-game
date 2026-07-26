@@ -74,7 +74,7 @@ let engine, bot, ruleConstants;
 try {
   engine = await import('../src/engine/game.js');
   bot = await import('../src/bots/randomBot.js');
-  // The Crow and Lucky Fish pokes below need the real thresholds, not copies
+  // The Lucky Fish poke below needs the real price ladder, not a copy of it
   ruleConstants = await import('../src/engine/rules.js');
 } catch (err) {
   console.error('\nFAILED TO IMPORT THE ENGINE — the game cannot even load.\n');
@@ -93,12 +93,12 @@ const {
   move3,
   completePublicGoal,
   completePrivateGoal,
-  takeCrowGoal,
   spendLuckyFish,
+  prosperity,
   autoPlaceOwedRecruits,
 } = engine;
 
-const { CROW, LUCKY_FISH_COSTS } = ruleConstants;
+const { LUCKY_FISH_COSTS } = ruleConstants;
 
 for (const [name, fn] of Object.entries({ createGame, getValidActions, endTurn, checkEndGame })) {
   if (typeof fn !== 'function') {
@@ -234,13 +234,29 @@ function perform(gs, action, playerId) {
         // R11: VP only — there is no reward choice to pass.
         completePrivateGoal(gs, action.goalIndex);
         break;
-      case 'crow':
-        takeCrowGoal(gs, rng() < 0.5 ? 'recruit2' : 'coins3');
+      case 'prosperity':
+        // BAL-19 (§5.5) — the main action that just pays. No parameters at all.
+        prosperity(gs);
         break;
-      case 'luckyFish':
+      case 'luckyFish': {
         // Move 3 is a legal extra action now (B8), so rotate through all four.
-        spendLuckyFish(gs, pick(['bridge', 'pagoda', 'festival', 'move3']));
+        const extraType = action.extraMainAction
+          || pick(['bridge', 'pagoda', 'festival', 'move3']);
+        spendLuckyFish(gs, extraType);
+
+        // A bot's fish arrives with the extra main action already fleshed out, and
+        // the two halves belong together: spendLuckyFish() only pays, and the
+        // entitlement it records is never cleared by the engine, so a fish left
+        // half-applied is an unlimited supply of that action until endTurn().
+        // Mirrors the `luckyFish` case in main.js executeAction().
+        if (action.extraAction) {
+          const mainActionBefore = gs.turnState.mainActionDone;
+          perform(gs, action.extraAction, playerId);
+          gs.turnState.mainActionDone = mainActionBefore;
+        }
+        gs.turnState.pendingLuckyFishAction = null;
         break;
+      }
       default:
         throw new Error(`Harness does not handle action type "${type}"`);
     }
@@ -248,7 +264,7 @@ function perform(gs, action, playerId) {
     // R7/R12 — a recruit is owed as a turnState flag for a human to place, and
     // endTurn() wipes whatever is still outstanding. This harness stands in for
     // autoPlayGame(), so it resolves them the same way the bots do; without it
-    // every worker earned from a `W` tile, the Crow or a medium island's pagoda
+    // every worker earned from a `W` tile or a medium island's pagoda
     // reward is silently forfeited and the game plays shorter than a real one.
     autoPlaceOwedRecruits(gs);
 
@@ -335,20 +351,32 @@ try {
       perform(gs, action, playerId);
     }
 
-    // The bot never proposes the Crow or Lucky Fish (getValidActions omits
-    // them), so poke them occasionally to keep those code paths covered.
+    // Since 26 July 2026 getValidActions() offers the Lucky Fish, so the bots
+    // propose it on their own and these pokes are a backstop rather than the only
+    // coverage: they still exercise the paths on a --skip run, and they fire the
+    // shapes a bot does not (a fish with no extra action attached).
     //
     // The pokes must respect the same preconditions a player would: only one
-    // side action per turn (§7.1/§7.4, now enforced by the engine), 4+ VP to take
-    // the Crow (R2/§7.3), and a fish plus the coins for YOUR next Palace slot
-    // (R1/§7.4). Firing them blind guaranteed rejections every run, which is
-    // noise in the tally rather than coverage — a failure here should mean a
-    // real defect.
+    // side action per turn (§7.1/§7.4, now enforced by the engine), and a fish
+    // plus the coins for YOUR next Palace slot (R1/§7.4). Firing them blind
+    // guaranteed rejections every run, which is noise in the tally rather than
+    // coverage — a failure here should mean a real defect.
+    //
+    // BAL-19: Prosperity is a MAIN action, so it needs an unspent main action and
+    // nothing else — no card, no purse, no board position. It is the one action
+    // that is never unavailable, which is the whole point of it, so a refusal
+    // here is a real defect rather than an unlucky board.
+    //
+    // Poked BEFORE the side actions on purpose: the rule's claim is that taking
+    // the money leaves the side action alone, so if the engine ever started
+    // closing sideActionDone here, every fish and goal poke below would stop
+    // firing and the run would show it.
     const p = gs.players[playerId];
     const sideFree = () => !gs.gameOver && !gs.turnState.sideActionDone;
 
-    if (sideFree() && p.score >= CROW.entryRequirement && rng() < 0.08) {
-      perform(gs, { type: 'crow' }, playerId);
+    if (!gs.gameOver && !gs.turnState.mainActionDone
+        && !gs.turnState.pendingLuckyFishAction && rng() < 0.08) {
+      perform(gs, { type: 'prosperity' }, playerId);
     }
     if (sideFree() && p.fish > 0 && p.fishPlaced < LUCKY_FISH_COSTS.length
         && p.coins >= LUCKY_FISH_COSTS[p.fishPlaced] && rng() < 0.08) {

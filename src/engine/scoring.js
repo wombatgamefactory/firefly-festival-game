@@ -2,7 +2,7 @@
  * End-game scoring calculations for Firefly Festival
  */
 
-import { LONGEST_CHAIN_BONUS } from './rules.js';
+import { LONGEST_CHAIN } from './rules.js';
 
 function getConnection(gameState, connectionId) {
   const connections = (gameState.board && gameState.board.connections) || [];
@@ -10,16 +10,22 @@ function getConnection(gameState, connectionId) {
 }
 
 /**
- * Calculate longest chain for a player
- * Returns the number of islands in their longest chain of own bridges.
+ * Calculate a player's largest island group.
+ * Returns the number of islands in the biggest set of islands joined together by
+ * that player's own bridges.
  *
- * Rules: a chain is a sequence of islands linked by YOUR bridges; an island may
- * appear only once and a bridge may be used only once. That is the longest
- * SIMPLE PATH through the player's bridge graph, so this is an exhaustive
- * backtracking search (no greedy shortcut gives the right answer on a branching
- * network). The island graphs are small (12/18 nodes) so the cost is fine.
+ * BAL-15: this used to be the longest SIMPLE PATH — a route through the network
+ * that could not visit an island twice, so a branch off the route was worth
+ * nothing. It is now the size of the largest CONNECTED COMPONENT: no route
+ * tracing, no "may not pass through the same island twice", just count the
+ * islands hanging together in one group. Every island your bridges reach counts,
+ * however the network branches. See the Dev Handoff §9.9, which flagged the two
+ * readings; this is the ruling in favour of the group.
+ *
+ * A player's bridge graph is tiny (12/18 nodes), so a plain flood fill from each
+ * unvisited island is all this needs.
  */
-export function getLongestChain(gameState, playerId) {
+export function getIslandGroupSize(gameState, playerId) {
   const playerBridges = (gameState.bridges || []).filter(b => String(b.ownerId) === String(playerId));
 
   if (playerBridges.length === 0) {
@@ -31,9 +37,8 @@ export function getLongestChain(gameState, playerId) {
   // contain a '-' themselves.
   //
   // Parallel bridges (the engine allows several bridges on the same connection)
-  // collapse to a single edge here: because an island may appear only once in a
-  // chain, a second bridge between the same pair can never extend it, so the
-  // "a bridge may be used only once" rule is satisfied automatically.
+  // collapse to a single edge here — a second bridge between the same pair joins
+  // nothing new, so it cannot grow the group.
   const adj = {};
   for (const bridge of playerBridges) {
     const conn = getConnection(gameState, bridge.connectionId);
@@ -44,33 +49,46 @@ export function getLongestChain(gameState, playerId) {
     adj[conn.to].add(conn.from);
   }
 
-  let maxLength = 0;
-  const visited = new Set();
-
-  function dfs(island) {
-    let maxFromHere = 1;
-    for (const neighbor of adj[island]) {
-      if (visited.has(neighbor)) continue;
-      visited.add(neighbor);
-      maxFromHere = Math.max(maxFromHere, 1 + dfs(neighbor));
-      visited.delete(neighbor);
-    }
-    return maxFromHere;
-  }
+  let largest = 0;
+  const seen = new Set();
 
   for (const startIsland of Object.keys(adj)) {
-    visited.clear();
-    visited.add(startIsland);
-    maxLength = Math.max(maxLength, dfs(startIsland));
+    if (seen.has(startIsland)) continue;
+
+    // Flood fill this component, iteratively — no recursion depth to worry about.
+    let size = 0;
+    const stack = [startIsland];
+    seen.add(startIsland);
+    while (stack.length) {
+      const island = stack.pop();
+      size++;
+      for (const neighbor of adj[island]) {
+        if (seen.has(neighbor)) continue;
+        seen.add(neighbor);
+        stack.push(neighbor);
+      }
+    }
+
+    largest = Math.max(largest, size);
   }
 
-  return maxLength;
+  return largest;
 }
 
 /**
- * Calculate VP bonus for a given chain length
- * The table is ascending, so take the highest threshold the chain reaches
- * (returning the first match would score a 12-island chain as a 4-island one).
+ * BAL-15 renamed the measurement, not the reward table. Kept as an alias so any
+ * scratch script or saved harness that still imports the old name keeps working.
+ * @deprecated use getIslandGroupSize
+ */
+export const getLongestChain = getIslandGroupSize;
+
+/**
+ * Calculate VP bonus for a given group size.
+ * The table is ascending, so take the highest threshold the group reaches
+ * (returning the first match would score a 12-island group as a 4-island one).
+ *
+ * BAL-15 changed how the number reaching this function is MEASURED; the printed
+ * ladder itself is unchanged, so it keeps its name.
  */
 export function getChainBonus(gameState, chainLength) {
   const bonusTable = (gameState.board && gameState.board.chainBonusTable) || [];
@@ -84,29 +102,35 @@ export function getChainBonus(gameState, chainLength) {
 }
 
 /**
- * Calculate final scores including longest chain bonuses
+ * Calculate final scores including the island-group bonuses
  *
  * B9: as well as adjusting the scores, this records the breakdown on
  * `player.endGame` so the end screen can show WHY a player finished where they
  * did rather than just a total:
- *   { chainLength, chainBonus, longestChainBonus, crowPenalty }
- * All four are plain numbers (never undefined), so the object survives the undo
- * system's JSON round-trip. `crowPenalty` is seeded at 0 and filled in by
- * calculateFinalScores(), which is the function that knows about the Crow.
+ *   { chainLength, chainBonus, longestChainBonus }
+ * All three are plain numbers (never undefined), so the object survives the undo
+ * system's JSON round-trip. BAL-15 kept these field names — `chainLength` now
+ * holds the largest GROUP size — so old saved games and bug reports still render.
+ *
+ * BAL-13: there used to be a fourth field, a VP penalty seeded at 0 here and
+ * filled in by calculateFinalScores(). The side action that charged it is
+ * deleted, so the chain bonuses are the whole of end-game scoring and this is
+ * now the only function that writes `endGame`. The end screen renders one fewer
+ * row.
  */
 export function applyEndGameBonuses(gameState) {
-  // Calculate longest chains for all players
+  // BAL-15: largest connected group of islands, not longest route through them.
   const chains = gameState.players.map(player => ({
     player,
-    length: getLongestChain(gameState, player.id),
+    length: getIslandGroupSize(gameState, player.id),
   }));
 
-  // Find overall longest chain(s); ties each score the +15
+  // Find the biggest group of all; ties each score the +15
   const maxLength = Math.max(...chains.map(c => c.length), 0);
 
   for (const { player, length } of chains) {
     const chainBonus = getChainBonus(gameState, length);
-    const longestChainBonus = maxLength > 0 && length === maxLength ? LONGEST_CHAIN_BONUS : 0;
+    const longestChainBonus = maxLength > 0 && length === maxLength ? LONGEST_CHAIN.bonus : 0;
 
     player.score += chainBonus + longestChainBonus;
 
@@ -114,7 +138,6 @@ export function applyEndGameBonuses(gameState) {
       chainLength: length,
       chainBonus,
       longestChainBonus,
-      crowPenalty: 0,   // filled in by calculateFinalScores()
     };
   }
 }
