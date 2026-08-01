@@ -1656,20 +1656,31 @@ check('B6', 'a 2-3 player game deals 5 small, 3 medium and 3 large island tiles'
 // exactly what the board's own table says, so the two can never drift apart.
 // ===========================================================================
 
-check('B7a', 'the printed group ladders are the originals and start at 4 islands', () => {
+check('B7a', 'the group ladders are the printed VP column on both boards', () => {
   assert.deepStrictEqual(
     boards.BOARD_12.chainBonusTable,
     [[4, 5], [6, 10], [8, 15], [9, 20], [10, 30], [12, 40]],
     '12-island group table drifted from the printed ladder'
   );
+  // BAL-26: the 18-island THRESHOLDS moved to 6/8/10/11/12/14 — the 12-island
+  // ladder shifted by two — after BAL-25's sixteen extra connections made every
+  // island group about two longer on this map. The VP column is still BAL-20's.
   assert.deepStrictEqual(
     boards.BOARD_18.chainBonusTable,
-    [[4, 5], [6, 10], [8, 15], [10, 20], [12, 30], [14, 40]],
-    '18-island group table drifted from the printed ladder'
+    [[6, 5], [8, 10], [10, 15], [11, 20], [12, 30], [14, 40]],
+    '18-island group table drifted from the BAL-26 ladder'
+  );
+  // Both boards pay the same VP column, rung for rung — only the thresholds
+  // differ, which is what makes the two ladders one design rather than two.
+  assert.deepStrictEqual(
+    boards.BOARD_18.chainBonusTable.map(([, vp]) => vp),
+    boards.BOARD_12.chainBonusTable.map(([, vp]) => vp),
+    'the two boards no longer share a VP column'
   );
   // A group shorter than the first rung pays nothing on either board.
   for (const board of [boards.BOARD_12, boards.BOARD_18]) {
-    for (const short of [0, 1, 2, 3]) {
+    const firstRung = board.chainBonusTable[0][0];
+    for (let short = 0; short < firstRung; short++) {
       const paid = scoring.getChainBonus({ board }, short);
       assert.strictEqual(paid, 0, `${board.name}: a ${short}-island group paid ${paid}, expected 0`);
     }
@@ -2034,6 +2045,110 @@ check('W3', 'with the option off the rewards sit exactly where the board prints 
       JSON.stringify(boards.BOARD_18.waterBonuses),
       `options=${JSON.stringify(options)} changed the water rewards; only an explicit opt-in may`
     );
+  }
+});
+
+// ===========================================================================
+// MAP1-MAP3 — the connection list must agree with the board's geometry, in
+// BOTH directions (1 August 2026).
+//
+// §5.1 knows nothing about a connection list: "a bridge runs in a straight
+// line between two islands, along the water spaces". The list in boards.js is
+// therefore not a design choice about which pairs MAY be bridged — it is a
+// cache of the geometry, and it has been wrong in both directions:
+//
+//   listed, no lane   I-L / J-M / L-P were diagonal, so getBridgeLanes()
+//                     returned nothing and they were silently unbuildable in
+//                     every 4-5 player game. Removed 25 July 2026.
+//   lane, not listed  F-H (25 July) and then A-G, C-E, D-I, E-G plus sixteen
+//                     pairs on the big board (1 August) had a perfectly clear
+//                     straight run of water that the board refused to bridge.
+//                     Dean filed firefly-bug-2026-08-01-1035 against A-G, five
+//                     cells of open water he could see and could not use.
+//
+// The 25 July audit only ever ran the first direction, which is exactly why
+// the second went unnoticed for a week. MAP2 is the missing half.
+// ===========================================================================
+
+/**
+ * Every straight, island-free lane between two islands, as the ENGINE sees it.
+ *
+ * A synthetic connection is pushed onto the board and handed to the real
+ * getBridgeLanes(), rather than reimplementing the 3x3 geometry here: a second
+ * copy of that maths could drift from the first and would then agree with the
+ * board data while both were wrong together.
+ *
+ * The list is REPLACED, never pushed into. chooseStarterIslands() copies the
+ * board with a spread, so `connections` is still the very array held by the
+ * BOARD_12 / BOARD_18 constants — mutating it in place would leak a synthetic
+ * connection into every later game in the process, including the checks below.
+ */
+function lanesBetween(gs, fromId, toId) {
+  const id = `__audit-${fromId}-${toId}`;
+  const original = gs.board.connections;
+  gs.board.connections = [...original, { id, from: fromId, to: toId }];
+  try {
+    return getBridgeLanes(gs, id);
+  } finally {
+    gs.board.connections = original;
+  }
+}
+
+/** One game per board, so both are checked from a real createGame() state. */
+const bothBoards = () => [newGame(2), newGame(4)];
+
+const pairKey = (a, b) => [a, b].sort().join('-');
+
+check('MAP1', 'every listed connection has a straight, island-free lane', () => {
+  for (const gs of bothBoards()) {
+    const dead = gs.board.connections
+      .filter(c => getBridgeLanes(gs, c.id).length === 0)
+      .map(c => c.id);
+    assert.deepStrictEqual(
+      dead, [],
+      `${gs.board.name}: listed but unbuildable (diagonal, or blocked by a third island) — ${dead.join(', ')}`
+    );
+  }
+});
+
+check('MAP2', 'every pair with a clear lane IS listed — the other direction', () => {
+  for (const gs of bothBoards()) {
+    const listed = new Set(gs.board.connections.map(c => pairKey(c.from, c.to)));
+    const missing = [];
+
+    const islands = gs.board.islands;
+    for (let i = 0; i < islands.length; i++) {
+      for (let j = i + 1; j < islands.length; j++) {
+        const key = pairKey(islands[i].id, islands[j].id);
+        if (listed.has(key)) continue;
+        const lanes = lanesBetween(gs, islands[i].id, islands[j].id);
+        if (lanes.length > 0) missing.push(`${key} (${lanes[0].length} cells)`);
+      }
+    }
+
+    assert.deepStrictEqual(
+      missing, [],
+      `${gs.board.name}: open water the board refuses to bridge — add to connections: ${missing.join(', ')}`
+    );
+  }
+});
+
+check('MAP3', 'a bridge really can be built on every listed connection', () => {
+  // MAP1 asks the geometry helper; this asks buildBridge() itself, so a
+  // connection that passes the lane test but is rejected by the build path
+  // (an id the board cannot resolve, a lane the engine will not accept back)
+  // still shows up. Coins, tokens and a worker are handed over so the only
+  // thing under test is whether the connection is buildable at all.
+  for (const playerCount of [2, 4]) {
+    for (const conn of newGame(playerCount).board.connections) {
+      const gs = newGame(playerCount);
+      clearWorkers(gs);
+      setWorkers(gs, conn.from, { 0: 1 });
+      gs.players[0].coins = 99;
+      gs.players[0].bridgeTokensRemaining = 99;
+      beginTurn(gs, 0);
+      expectOk(() => buildBridge(gs, conn.id), `${gs.board.name} ${conn.id}`);
+    }
   }
 });
 

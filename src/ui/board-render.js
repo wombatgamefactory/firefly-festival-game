@@ -13,6 +13,7 @@ import {
   ISLAND_SIZES,
   MAX_BRIDGES_PER_CONNECTION,
   RULEBOOK_URL,
+  SORIN_BY_PLAYER_COUNT,
 } from '../engine/rules.js';
 import { prosperityPayout } from '../engine/game.js';
 import { getMove3BlockReason } from '../engine/movement.js';
@@ -927,6 +928,21 @@ const METRIC_UNITS = {
   pagodaHeight:      'floors high',
 };
 
+/* Short units, for the public stack readout only. The card's own sentence sits
+   directly above it — "Have Workers on this many islands, or more." — so the
+   readout has to name the thing being counted, not restate the condition. The
+   long forms above still carry tooltips and the claim panel, where there is no
+   sentence to lean on. Short units are what let "1 / 4 islands" hold one line
+   in a 280px column where "1 / 4 islands with workers" took two. */
+const METRIC_UNITS_SHORT = {
+  longestBridge:     'cells',
+  workerIslands:     'islands',
+  pagodaIslands:     'islands',
+  coins:             'coins',
+  bridgesFromIsland: 'bridges',
+  pagodaHeight:      'floors',
+};
+
 /**
  * "3 / 4 islands with workers", or for the `N x2` cards
  * "1 / 2 islands at 3+ (best 4)".
@@ -938,6 +954,36 @@ function describeGoalProgress(progress, condition) {
   }
   const unit = METRIC_UNITS[condition.metric] || '';
   return `${progress.current} / ${progress.required} ${unit}`.trim();
+}
+
+/**
+ * The same progress, as markup rather than a sentence.
+ *
+ * The stack used to print the target twice — once as a big standalone number
+ * and again inside "5 / 8 coins" — which put four unrelated figures on a card
+ * two inches tall and left the player working out which one was the goal.
+ * There is one number pair now, and typography does the labelling: the target
+ * carries the weight the standalone figure used to, and what you actually hold
+ * sits beside it at body size. `5 / **8** coins` says "you have five, you need
+ * eight" without a caption.
+ */
+function goalReadoutHtml(progress, condition) {
+  if (progress.onIslands > 1) {
+    return `
+      <span class="ff-goal-have">${progress.islandsMeeting}</span>
+      <span class="ff-goal-slash">/</span>
+      <span class="ff-goal-need">${progress.onIslands}</span>
+      <span class="ff-goal-unit">islands at ${progress.required}+</span>
+      <span class="ff-goal-aside">best ${progress.current}</span>
+    `;
+  }
+  const unit = METRIC_UNITS_SHORT[condition.metric] || '';
+  return `
+    <span class="ff-goal-have">${progress.current}</span>
+    <span class="ff-goal-slash">/</span>
+    <span class="ff-goal-need">${progress.required}</span>
+    <span class="ff-goal-unit">${unit}</span>
+  `;
 }
 
 /** 0-100, for the progress bar fill. */
@@ -2883,19 +2929,7 @@ function getPlayerColorTintFilter(playerColor) {
 function renderRightPanel(gameState, container, onPlayerAction) {
   let html = '<h3 class="ff-column-title">Goals &amp; game state</h3><div class="ff-column-body">';
 
-  html += `
-    <div class="ff-game-state-strip">
-      <div class="ff-stat">
-        <span class="ff-stat-label">Sorin Supply:</span>
-        <span class="ff-stat-value">${gameState.sorinSupply}</span>
-      </div>
-      <div class="ff-stat">
-        <span class="ff-stat-label">Turn:</span>
-        <span class="ff-stat-value">${gameState.turnCount}</span>
-      </div>
-    </div>
-  `;
-
+  html += renderEndGameTrigger(gameState);
   html += renderGoalZone(gameState);
 
   html += '</div>';
@@ -2903,6 +2937,69 @@ function renderRightPanel(gameState, container, onPlayerAction) {
 
   attachPanelButtons(container, onPlayerAction);
   attachGoalStackHandlers(container, onPlayerAction);
+}
+
+/**
+ * The end-game clock, at the head of the panel.
+ *
+ * The Sorin supply used to be half of a two-stat strip, in the same type as
+ * the turn counter — the single most consequential number on the screen sized
+ * like a page number. A player who cannot see the game ending cannot plan for
+ * it, and that is the whole shape of the last few turns: everyone who has not
+ * noticed the supply is at 1 is about to be surprised.
+ *
+ * So it gets a section of its own, in the same chrome as the two goal sections
+ * (jade, for the third of the three colours the panel now carries) with the
+ * seal's own art. The count is the headline; the pips underneath give it a
+ * shape, the way the bar does on a goal card — how much of the game is spent,
+ * without a second number to read.
+ *
+ * The other two triggers (§R5) get one muted line rather than cards of their
+ * own: both are already legible elsewhere — pagoda floors in the player panel,
+ * goal cards in the section directly below — but a box called END GAME TRIGGER
+ * that named only one of three would be teaching the rule wrong.
+ */
+function renderEndGameTrigger(gameState) {
+  const left = gameState.sorinSupply;
+  const total = SORIN_BY_PLAYER_COUNT[gameState.players.length]
+    ?? SORIN_BY_PLAYER_COUNT[2];
+
+  // Spent pips stay in place rather than disappearing: the row has to read as
+  // a track being used up, which it cannot do if it shortens as it empties.
+  const pips = Array.from({ length: total }, (unused, i) => `
+    <img class="ff-sorin-pip ${i < left ? '' : 'ff-sorin-pip--spent'}"
+         src="images/icons/sorin.png" alt="" />
+  `).join('');
+
+  // Down to the last seal: the count goes to warning colour and the card takes
+  // a red rule. The section stays jade — the box is a fixture the player has
+  // learned the position of, and recolouring the whole thing at the moment it
+  // matters most is the wrong time to make them re-find it.
+  const urgent = left <= 1;
+
+  return `
+    <section class="ff-goal-section ff-goal-section--endgame">
+      <h3 class="ff-goal-section-head">
+        <img class="ff-goal-section-icon ff-goal-section-icon--sorin" src="images/icons/sorin.png" alt="" />
+        <span class="ff-goal-section-title">End Game Trigger</span>
+        <span class="ff-goal-section-tag">turn ${gameState.turnCount}</span>
+      </h3>
+      <div class="ff-goal-stack ff-endgame-card ${urgent ? 'ff-endgame-card--urgent' : ''}">
+        <div class="ff-endgame-readout">
+          <span class="ff-endgame-count">${left}</span>
+          <span class="ff-endgame-unit">Sorin seal${left === 1 ? '' : 's'} left</span>
+          ${gameState.endGameTriggered
+            ? '<span class="ff-goal-badge ff-goal-badge--urgent">LAST TURN</span>'
+            : ''}
+        </div>
+        <div class="ff-sorin-pips" title="${left} of ${total} Sorin seals left">${pips}</div>
+        <div class="ff-endgame-note">
+          At zero the game ends after that turn — as does a last pagoda floor
+          or goal card.
+        </div>
+      </div>
+    </section>
+  `;
 }
 
 /**
@@ -2951,9 +3048,6 @@ function renderGoalZone(gameState) {
             <span class="ff-goal-badge ff-goal-badge--spent">CLEARED</span>
           </div>
           <div class="ff-goal-stack-text">All 6 cards claimed.</div>
-          <div class="ff-goal-stack-foot">
-            <span class="ff-goal-remaining">0 left</span>
-          </div>
         </div>
       `;
       return;
@@ -2978,17 +3072,16 @@ function renderGoalZone(gameState) {
           </span>
         </div>
         <div class="ff-goal-stack-text">${stack.text}</div>
-        <div class="ff-goal-stack-target">
-          <span class="ff-goal-threshold">${summary.card.label}</span>
+        <div class="ff-goal-readout">${goalReadoutHtml(summary.progress, summary.card.condition)}</div>
+        <div class="ff-goal-meter">
+          <div class="ff-goal-progress-bar">
+            <span class="${summary.met ? 'ff-goal-progress-fill--met' : ''}"
+                  style="width: ${progressPercent(summary.progress)}%;"></span>
+          </div>
+          <span class="ff-goal-remaining"
+                title="${stack.cards.length} card${stack.cards.length === 1 ? '' : 's'} left in this stack"
+          >${stack.cards.length} card${stack.cards.length === 1 ? '' : 's'}</span>
           <span class="ff-goal-vp">${summary.card.vp} VP</span>
-        </div>
-        <div class="ff-goal-progress-bar">
-          <span class="${summary.met ? 'ff-goal-progress-fill--met' : ''}"
-                style="width: ${progressPercent(summary.progress)}%;"></span>
-        </div>
-        <div class="ff-goal-progress-text">${summary.text}</div>
-        <div class="ff-goal-stack-foot">
-          <span class="ff-goal-remaining">${stack.cards.length} card${stack.cards.length === 1 ? '' : 's'} left</span>
         </div>
       </div>
     `;

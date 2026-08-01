@@ -45,16 +45,34 @@ export const BOARD_12 = {
     // bridge a player can see is possible. F-H was exactly that (Dean, 25 July
     // 2026): five cells straight down column 11, passing clear to the right of
     // G, and the only route between those two islands.
+    //
+    // 1 August 2026 — the reverse audit finally got written, and found four
+    // more of exactly that shape on this board. Every one is now listed, and
+    // MAP1/MAP2 in tests/rules-audit.mjs run BOTH directions over both boards
+    // so the pair can never drift apart again. §5.1 knows nothing about a
+    // connection list: a straight run of open water between two islands is a
+    // bridge, so if the geometry allows it the data must list it.
+    //   A-G  5 cells along row 7, threading under D  (Dean's bug report,
+    //        firefly-bug-2026-08-01-1035 — the report that started this)
+    //   C-E  8 cells down column 7
+    //   D-I  6 cells along row 4
+    //   E-G  3 cells down column 8
+    // A-G and C-E also carried the only route to three water rewards, which
+    // until now no bridge on this board could ever reach: (4,7), (7,3), (7,8).
     { id: 'S1-A', from: 'S1', to: 'A' },
     { id: 'S1-C', from: 'S1', to: 'C' },
     { id: 'A-B', from: 'A', to: 'B' },
     { id: 'A-D', from: 'A', to: 'D' },
+    { id: 'A-G', from: 'A', to: 'G' },
     { id: 'B-E', from: 'B', to: 'E' },
     { id: 'B-H', from: 'B', to: 'H' },
     { id: 'C-D', from: 'C', to: 'D' },
+    { id: 'C-E', from: 'C', to: 'E' },
     { id: 'C-F', from: 'C', to: 'F' },
     { id: 'D-E', from: 'D', to: 'E' },
     { id: 'D-G', from: 'D', to: 'G' },
+    { id: 'D-I', from: 'D', to: 'I' },
+    { id: 'E-G', from: 'E', to: 'G' },
     { id: 'E-H', from: 'E', to: 'H' },
     { id: 'E-S2', from: 'E', to: 'S2' },
     { id: 'F-G', from: 'F', to: 'G' },
@@ -137,6 +155,18 @@ export const BOARD_18 = {
     // diagonal, so getBridgeLanes() returned no route and they were silently
     // unbuildable in every 4-5 player game. Removed. The board is still fully
     // connected without them: every island remains reachable from both S1 and S2.
+    //
+    // 1 August 2026: the reverse audit (see the note on BOARD_12) found SIXTEEN
+    // pairs here with a clear straight lane that the list never carried — half
+    // again as many as it listed. All sixteen are now listed, marked ⊕ below.
+    // §5.1 has no concept of a connection list, so the rule was always that a
+    // straight run of open water is a bridge; this list was simply incomplete.
+    // MAP1/MAP2 in tests/rules-audit.mjs now check both directions.
+    //
+    // This is a real change to how open this map plays — H alone goes from two
+    // listed neighbours to five — so the chain-bonus ladder above and the §5.4
+    // bridge-count requirement were both calibrated against the OLD, sparser
+    // network and want re-measuring at 4-6 players. See balance-changes.md.
     { id: 'S1-A', from: 'S1', to: 'A' },
     { id: 'S1-B', from: 'S1', to: 'B' },
     { id: 'S1-D', from: 'S1', to: 'D' },
@@ -144,29 +174,45 @@ export const BOARD_18 = {
     { id: 'A-B', from: 'A', to: 'B' },
     { id: 'A-D', from: 'A', to: 'D' },
     { id: 'A-E', from: 'A', to: 'E' },
+    { id: 'A-H', from: 'A', to: 'H' },      // ⊕ 6 cells along row 5
     { id: 'B-C', from: 'B', to: 'C' },
     { id: 'B-E', from: 'B', to: 'E' },
     { id: 'B-F', from: 'B', to: 'F' },
+    { id: 'B-I', from: 'B', to: 'I' },      // ⊕ 6 cells along row 9
     { id: 'C-F', from: 'C', to: 'F' },
     { id: 'C-J', from: 'C', to: 'J' },
     { id: 'D-E', from: 'D', to: 'E' },
+    { id: 'D-G', from: 'D', to: 'G' },      // ⊕ 3 cells along row 2
     { id: 'D-H', from: 'D', to: 'H' },
+    { id: 'D-J', from: 'D', to: 'J' },      // ⊕ 7 cells down column 8
     { id: 'E-F', from: 'E', to: 'F' },
     { id: 'E-H', from: 'E', to: 'H' },
     { id: 'E-I', from: 'E', to: 'I' },
+    { id: 'E-L', from: 'E', to: 'L' },      // ⊕ 6 cells along row 7
     { id: 'F-I', from: 'F', to: 'I' },
     { id: 'F-J', from: 'F', to: 'J' },
+    { id: 'F-M', from: 'F', to: 'M' },      // ⊕ 6 cells along row 11
     { id: 'G-H', from: 'G', to: 'H' },
     { id: 'G-K', from: 'G', to: 'K' },
+    { id: 'G-L', from: 'G', to: 'L' },      // ⊕ 2 cells down column 14
+    { id: 'G-M', from: 'G', to: 'M' },      // ⊕ 6 cells down column 13
+    { id: 'H-I', from: 'H', to: 'I' },      // ⊕ 1 cell, two lanes (row 7, cols 10/11)
     { id: 'H-L', from: 'H', to: 'L' },
+    { id: 'H-N', from: 'H', to: 'N' },      // ⊕ 6 cells down column 12
+    { id: 'H-O', from: 'H', to: 'O' },      // ⊕ 5 cells along row 4
+    { id: 'I-J', from: 'I', to: 'J' },      // ⊕ 1 cell, two lanes (row 11, cols 9/10)
     { id: 'I-M', from: 'I', to: 'M' },
     { id: 'J-N', from: 'J', to: 'N' },
+    { id: 'K-L', from: 'K', to: 'L' },      // ⊕ 2 cells down column 16
     { id: 'K-O', from: 'K', to: 'O' },
+    { id: 'K-P', from: 'K', to: 'P' },      // ⊕ 6 cells down column 17
+    { id: 'L-M', from: 'L', to: 'M' },      // ⊕ 1 cell, two lanes (row 8, cols 14/15)
     { id: 'L-O', from: 'L', to: 'O' },
     { id: 'M-P', from: 'M', to: 'P' },
     { id: 'M-N', from: 'M', to: 'N' },
     { id: 'N-S2', from: 'N', to: 'S2' },
     { id: 'O-P', from: 'O', to: 'P' },
+    { id: 'O-S2', from: 'O', to: 'S2' },    // ⊕ 6 cells down column 20
     { id: 'P-S2', from: 'P', to: 'S2' },
   ],
   waterBonuses: LARGE_MAP_WATER_BONUSES,
@@ -187,13 +233,38 @@ export const BOARD_18 = {
   // HIGHEST threshold the group reaches, so a group of 15 or 18 scores the 14-rung
   // 40 VP anyway. The "+" on the printed board is descriptive, not a seventh rung.
   //
-  // NOT yet validated at 5 or 6 players, who share this board and will make
-  // smaller groups again — see balance-changes.md.
+  // ---------------------------------------------------------------------------
+  // BAL-26 (1 August 2026): the THRESHOLD column moves to 6/8/10/11/12/14. The
+  // VP column above is untouched, and so is the top rung.
+  //
+  // BAL-25 added sixteen connections to this map, and a denser network makes
+  // longer island groups: the mean group went 7.98 → 9.50 at 4 players, which
+  // slid every player about two rungs up a ladder BAL-20 had calibrated against
+  // the sparse network. The bottom rung became a 100% participation prize and
+  // the 12-rung went from a 3% payout to 23%. Nothing about the ladder was
+  // wrong — the board underneath it moved.
+  //
+  // 6/8/10/11/12/14 is exactly the 12-island ladder above (4/6/8/9/10/12) shifted
+  // by two, same 2-2-1-1-2 gradient, which is the relationship you would want
+  // between a 12-island map and an 18-island one anyway.
+  //
+  // Measured, 150 games per arm, same engine and bots the same day. Share of
+  // players reaching at least each rung, and the group VP a player takes home:
+  //                          6    8   10   11   12   14      group VP
+  //   4 players            93%  75%  47%  31%  22%   4%        14.8
+  //   5 players            87%  61%  30%  18%   8%   1%        10.7
+  // For scale: the live 4/6/8/10/12/14 ladder on this same map paid 18.3 at 4
+  // players, and the pre-BAL-25 map paid 13.9 — so this lands back where BAL-20
+  // put it. Every rung pays somebody at BOTH player counts, which `taper`
+  // (6/8/10/11/13/15) did not: it left the top rung at 0% of 5-player games,
+  // the exact "rungs that pay nobody" fault BAL-20 existed to fix.
+  //
+  // 6 players is still NOT validated — see balance-changes.md.
   chainBonusTable: [
-    [4, 5],    // 4 islands  = 5 VP
-    [6, 10],   // 6 islands  = 10 VP
-    [8, 15],   // 8 islands  = 15 VP
-    [10, 20],  // 10 islands = 20 VP
+    [6, 5],    // 6 islands  = 5 VP
+    [8, 10],   // 8 islands  = 10 VP
+    [10, 15],  // 10 islands = 15 VP
+    [11, 20],  // 11 islands = 20 VP
     [12, 30],  // 12 islands = 30 VP
     [14, 40],  // 14 islands = 40 VP, and so is anything above it
   ],

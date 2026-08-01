@@ -142,7 +142,94 @@ export function mountBugReporter(host = document.body) {
     mountBugReporter._bound = true;
   }
 
+  startAnchorTracking();
+  anchorLaunchButton();
+
   return launchButton;
+}
+
+/* --- anchoring the launcher to the map ----------------------------------- */
+/* The button sits in the bottom-left corner of the board, over open water —
+   the one patch of the screen that is never text. It cannot simply live inside
+   `.ff-board-area` and be positioned there, because the game rebuilds
+   `#app.innerHTML` on every render and would delete it, so it stays fixed on
+   <body> and we measure the board instead. If there is no board on screen
+   (title screen, a render in flight), we clear the inline position and let the
+   CSS fall back to the viewport corner. */
+
+const ANCHOR_INSET = 10;
+
+let anchorFrame = 0;
+let anchorResizeObserver = null;
+let anchoredBoard = null;
+
+/** Re-measure on the next frame; repeated calls in one frame collapse to one. */
+function scheduleAnchor() {
+  if (anchorFrame) return;
+  anchorFrame = requestAnimationFrame(() => {
+    anchorFrame = 0;
+    anchorLaunchButton();
+  });
+}
+
+function anchorLaunchButton() {
+  if (!launchButton) return;
+
+  const board = document.querySelector('.ff-board-area');
+
+  /* The action strip under the board grows and shrinks with the menu, which
+     moves the board's bottom edge without a resize or a re-render. Watch the
+     board itself so those shifts are picked up too. */
+  if (board !== anchoredBoard && anchorResizeObserver) {
+    if (anchoredBoard) anchorResizeObserver.unobserve(anchoredBoard);
+    if (board) anchorResizeObserver.observe(board);
+    anchoredBoard = board;
+  }
+
+  const rect = board ? board.getBoundingClientRect() : null;
+
+  /* A zero-sized rect means the board is mid-render or display:none — treat it
+     the same as absent rather than pinning the button to the top-left. */
+  if (!rect || rect.width < 1 || rect.height < 1) {
+    launchButton.style.left = '';
+    launchButton.style.right = '';
+    launchButton.style.bottom = '';
+    return;
+  }
+
+  /* Below 1400px the whole grid scrolls, so the board can be pushed part-way
+     off the bottom of the screen. Clamp the button back into view rather than
+     letting it ride out of reach with the corner it is tracking. */
+  const height = launchButton.offsetHeight || 32;
+  const fromBottom = window.innerHeight - rect.bottom + ANCHOR_INSET;
+  const maxBottom = Math.max(0, window.innerHeight - height - ANCHOR_INSET);
+
+  launchButton.style.right = 'auto';
+  launchButton.style.left = `${Math.round(rect.left + ANCHOR_INSET)}px`;
+  launchButton.style.bottom =
+    `${Math.round(Math.min(Math.max(ANCHOR_INSET, fromBottom), maxBottom))}px`;
+}
+
+function startAnchorTracking() {
+  if (startAnchorTracking._on) return;
+  startAnchorTracking._on = true;
+
+  window.addEventListener('resize', scheduleAnchor);
+  window.addEventListener('orientationchange', scheduleAnchor);
+  /* Capture phase: the scrolling element on tablets and phones is .ff-game,
+     not the window, and scroll events do not bubble. */
+  window.addEventListener('scroll', scheduleAnchor, { capture: true, passive: true });
+
+  if (typeof ResizeObserver === 'function') {
+    anchorResizeObserver = new ResizeObserver(scheduleAnchor);
+  }
+
+  /* Each render replaces #app's children wholesale, so a childList watch on
+     #app alone catches every new board without walking the subtree. */
+  const app = document.getElementById('app');
+  if (app && typeof MutationObserver === 'function') {
+    new MutationObserver(scheduleAnchor).observe(app, { childList: true });
+  }
 }
 
 /** Freeze the state, then show the form. Also bound to Ctrl+Shift+B. */

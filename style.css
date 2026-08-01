@@ -811,23 +811,6 @@ select:focus {
   color: #e2725b;
 }
 
-/* Sorin supply / turn counter strip at the top of the goals column */
-.ff-game-state-strip {
-  display: flex;
-  gap: var(--spacing-md);
-  justify-content: space-between;
-  padding: var(--spacing-sm) var(--spacing-md);
-  margin-bottom: var(--spacing-sm);
-  background: var(--column-card, var(--bg-mid));
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-}
-
-.ff-game-state-strip .ff-stat {
-  margin-bottom: 0;
-  gap: var(--spacing-xs);
-}
-
 .ff-stat {
   display: flex;
   justify-content: space-between;
@@ -893,6 +876,17 @@ select:focus {
   --sec-ink-soft: #7d4231;
 }
 
+/* End game — jade. The field is matched in lightness to the public gold rather
+   than picked by eye: three sections at the same value read as three cards on
+   the same mat, and a green that sat darker would read as disabled instead. */
+.ff-goal-section--endgame {
+  --sec-field:    #d5e9c8;
+  --sec-card:     #eef8e6;
+  --sec-edge:     #4e8b46;
+  --sec-ink:      #14300f;
+  --sec-ink-soft: #3d5c38;
+}
+
 /* ---- Everything inside a section flips to dark ink on the light field ---- */
 
 .ff-goal-section .ff-goal-stack,
@@ -903,14 +897,20 @@ select:focus {
 }
 
 .ff-goal-section .ff-goal-stack-name,
-.ff-goal-section .ff-goal-threshold {
+.ff-goal-section .ff-goal-need,
+.ff-goal-section .ff-endgame-count {
   color: var(--sec-ink);
 }
 
 .ff-goal-section .ff-goal-stack-text,
-.ff-goal-section .ff-goal-progress-text,
+.ff-goal-section .ff-goal-have,
+.ff-goal-section .ff-goal-slash,
+.ff-goal-section .ff-goal-unit,
+.ff-goal-section .ff-goal-aside,
 .ff-goal-section .ff-goal-remaining,
 .ff-goal-section .ff-goal-zone-note,
+.ff-goal-section .ff-endgame-unit,
+.ff-goal-section .ff-endgame-note,
 .ff-goal-section .ff-placeholder-note {
   color: var(--sec-ink-soft);
 }
@@ -982,6 +982,14 @@ select:focus {
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.6));
 }
 
+/* The seal is a tall, narrow piece — 1:2 where the two goal icons are close to
+   square. Given the 30px square slot it would come out a 15px sliver, so it
+   gets its own box and stands a little above the rule instead. */
+.ff-goal-section-icon--sorin {
+  width: 21px;
+  height: 40px;
+}
+
 .ff-goal-section-title {
   font-size: 0.82rem;
   letter-spacing: 0.04em;
@@ -1017,15 +1025,18 @@ select:focus {
   margin-bottom: var(--spacing-sm);
 }
 
+/* Four of these have to fit a 280px column beside everything else in the
+   panel, so the card is tight: the gutters are the smallest that still read as
+   a card sitting on the section's paper rather than printed onto it. */
 .ff-goal-stack {
   background: var(--column-card, var(--bg-mid));
   border: 1px solid var(--border);
   border-left: 3px solid var(--border-light);
   border-radius: var(--radius-md);
-  padding: var(--spacing-sm) var(--spacing-md);
-  margin-bottom: var(--spacing-sm);
+  padding: 6px var(--spacing-sm) 7px;
+  margin-bottom: 6px;
   font-size: 0.8rem;
-  line-height: 1.35;
+  line-height: 1.3;
 }
 
 .ff-goal-stack--met {
@@ -1100,7 +1111,8 @@ select:focus {
 .ff-goal-stack-text {
   color: var(--text);
   font-size: 0.78rem;
-  margin: 3px 0;
+  line-height: 1.25;
+  margin: 2px 0 0;
 }
 
 .ff-goal-stack-target {
@@ -1110,14 +1122,6 @@ select:focus {
   margin: 2px 0;
 }
 
-.ff-goal-threshold {
-  font-family: 'Oswald', sans-serif;
-  font-size: 1.15rem;
-  font-weight: 700;
-  color: var(--cream);
-  line-height: 1;
-}
-
 .ff-goal-vp {
   font-family: 'Oswald', sans-serif;
   font-size: 0.85rem;
@@ -1125,13 +1129,73 @@ select:focus {
   color: var(--gold);
 }
 
+/* --- the readout: "5 / 8 coins", one line ---
+   Weight is the label here. The target is the figure the card is asking for,
+   so it keeps the size the old standalone threshold had; the count beside it
+   is what you hold, at body size; the unit is a caption. Baseline alignment is
+   what stops three type sizes on one line reading as three separate rows. */
+.ff-goal-readout {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 3px 0 0;
+}
+
+.ff-goal-have {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: var(--text);
+  line-height: 1;
+}
+
+.ff-goal-slash {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  line-height: 1;
+}
+
+.ff-goal-need {
+  font-family: 'Oswald', sans-serif;
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--cream);
+  line-height: 1;
+}
+
+.ff-goal-unit {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+/* "best 4" on the x2 cards — real information, but the least of it, so it is
+   pushed to the far end rather than sitting in the middle of the count. */
+.ff-goal-aside {
+  margin-left: auto;
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  opacity: 0.85;
+}
+
+/* --- the meter row: bar · cards left · VP ---
+   Three readings that used to take three lines. The bar is the only elastic
+   one, so it absorbs whatever the two labels leave. */
+.ff-goal-meter {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  margin-top: 5px;
+}
+
 .ff-goal-progress-bar {
+  flex: 1;
+  min-width: 48px;
   height: 6px;
   border-radius: 3px;
   background: var(--bg-dark);
   border: 1px solid var(--border);
   overflow: hidden;
-  margin: 4px 0 3px;
 }
 
 .ff-goal-progress-bar > span {
@@ -1144,18 +1208,16 @@ select:focus {
   background: #2fd07a;
 }
 
-.ff-goal-progress-text {
-  font-size: 0.72rem;
-  color: var(--gold);
+/* Both labels are fixed-width anchors for the elastic bar, so neither may wrap
+   — a wrapped "3 VP" would put the row back to two lines. */
+.ff-goal-meter .ff-goal-remaining {
+  font-size: 0.68rem;
+  white-space: nowrap;
 }
 
-.ff-goal-stack-foot {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--spacing-sm);
-  margin-top: 4px;
-  font-size: 0.68rem;
+.ff-goal-meter .ff-goal-vp {
+  font-size: 0.78rem;
+  white-space: nowrap;
 }
 
 .ff-goal-reward {
@@ -1170,6 +1232,98 @@ select:focus {
 
 .ff-goal-remaining {
   color: var(--text-muted);
+}
+
+/* ---------------------------------------------------------------------------
+   End-game trigger card. Same chrome as a goal stack — it is a card on the
+   same mat — but the count is the headline of the whole panel, so it carries
+   display type nothing else in the column comes near.
+   --------------------------------------------------------------------------- */
+
+.ff-endgame-card {
+  padding: 7px var(--spacing-sm) 8px;
+  margin-bottom: 0;
+}
+
+.ff-endgame-readout {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.ff-endgame-count {
+  font-family: 'Oswald', sans-serif;
+  font-size: 2rem;
+  font-weight: 700;
+  line-height: 0.85;
+  color: var(--cream);
+}
+
+.ff-endgame-unit {
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.76rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* The pips are to the count what the bar is to a goal readout: they say how
+   much of the game is spent without putting a second number on the card. */
+.ff-sorin-pips {
+  display: flex;
+  align-items: flex-end;
+  /* Never wrap. The supply is ONE track, and fifteen seals broken over two
+     rows read as two separate things. */
+  flex-wrap: nowrap;
+  gap: 3px;
+  margin: 7px 0 6px;
+}
+
+/* The supply runs 6 seals at two players to 15 at six, in a column that is
+   270px on a desktop and 215px on a tablet, so the row has to survive both
+   ends. `flex-basis` with shrink sizes the seals to whatever the column
+   actually is — full size when there is room, smaller when there is not —
+   without a breakpoint per layout. `contain` keeps them from distorting as
+   they narrow, and `object-position: bottom` stands them on a common floor
+   rather than floating them in the middle of a fixed-height box. */
+.ff-sorin-pip {
+  flex: 0 1 11px;
+  min-width: 0;
+  height: 22px;
+  object-fit: contain;
+  object-position: bottom;
+  filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
+}
+
+/* Spent seals hold their slot rather than vanishing — a row that shortens as
+   it empties reads as a list, not as a track running out. */
+.ff-sorin-pip--spent {
+  opacity: 0.3;
+  filter: grayscale(1) brightness(0.85);
+}
+
+.ff-endgame-note {
+  font-size: 0.66rem;
+  line-height: 1.3;
+  font-style: italic;
+}
+
+/* Last seal on the table. The section keeps its jade — the box is a fixture
+   whose position the player has learned, and the moment it matters most is the
+   wrong moment to make them re-find it — so the warning lands on the count. */
+.ff-goal-section .ff-endgame-card--urgent {
+  border-left-color: #c0392b;
+}
+
+.ff-goal-section .ff-endgame-card--urgent .ff-endgame-count {
+  color: #a5281a;
+}
+
+.ff-goal-section .ff-goal-badge--urgent {
+  background: #c0392b;
+  border: 1px solid #8e2a1f;
+  color: #fff2ef;
 }
 
 /* Private goal hand */
@@ -3825,9 +3979,12 @@ svg.ff-board {
    --------------------------------------------------------------------------- */
 
 /* --- the floating launcher ---
-   Bottom-right, because that is the one corner the board and the action column
-   both leave alone. z-index 150 puts it over the board (which tops out in the
-   single digits) but under the game's own modals at 200/300 — a festival
+   Its real home is the bottom-left corner of the map, over open water — the
+   one patch of the screen that never carries text. That corner moves with the
+   grid, so `bug-report-ui.js` measures `.ff-board-area` and writes `left` and
+   `bottom` inline; the right/bottom values here are only the fallback for when
+   no board is on screen. z-index 150 puts it over the board (which tops out in
+   the single digits) but under the game's own modals at 200/300 — a festival
    breakdown must never have a bug button sitting on top of it. */
 .ff-bug-launch {
   position: fixed;
