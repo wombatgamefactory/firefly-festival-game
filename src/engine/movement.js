@@ -36,6 +36,27 @@ export function countAllWorkersOnIsland(island) {
   return total;
 }
 
+/**
+ * Is there room for ONE more worker on this island?
+ *
+ * `pendingArrivals` is the net change already promised to this island but not
+ * yet written to gameState — the post-bridge movement dialog previews its
+ * movements instead of applying them, so without this the cap is measured
+ * against a board that is already out of date and the dialog waves through
+ * workers that fill the island twice over. It may be negative (workers leaving).
+ *
+ * Uncapped (starter) islands always have room.
+ */
+export function islandHasRoomForWorker(gameState, islandId, pendingArrivals = 0) {
+  const cap = getIslandWorkerCap(gameState, islandId);
+  if (cap === null) return true;
+
+  const island = gameState.islands[islandId];
+  if (!island) return false;
+
+  return countAllWorkersOnIsland(island) + pendingArrivals + 1 <= cap;
+}
+
 // ---------------------------------------------------------------------------
 // Bridge ownership
 // ---------------------------------------------------------------------------

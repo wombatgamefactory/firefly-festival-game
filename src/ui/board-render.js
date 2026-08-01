@@ -16,7 +16,11 @@ import {
   SORIN_BY_PLAYER_COUNT,
 } from '../engine/rules.js';
 import { prosperityPayout } from '../engine/game.js';
-import { getMove3BlockReason } from '../engine/movement.js';
+import {
+  getMove3BlockReason,
+  getIslandWorkerCap,
+  countAllWorkersOnIsland,
+} from '../engine/movement.js';
 
 /** Islands occupy 3×3 grid cells, anchored at their (x, y). */
 const ISLAND_GRID_SIZE = 3;
@@ -2352,9 +2356,36 @@ function renderBoardSimple(gameState, svgContainer) {
     const fromWorkerCount = baseFromWorkerCount - moveFromToCount + moveToFromCount;
     const toWorkerCount = baseToWorkerCount + moveFromToCount - moveToFromCount;
 
+    // The cap counts EVERY player's workers (§5.3), so the mover's own count
+    // above cannot answer "is there room". Both totals are projected through
+    // the movements queued so far, since none of them are on the board yet.
+    const fromCap = getIslandWorkerCap(gameState, bridgeMovementData.fromIslandId);
+    const toCap = getIslandWorkerCap(gameState, bridgeMovementData.toIslandId);
+    const netFromTo = moveFromToCount - moveToFromCount;
+    const fromTotal = (fromIsland ? countAllWorkersOnIsland(fromIsland) : 0) - netFromTo;
+    const toTotal = (toIsland ? countAllWorkersOnIsland(toIsland) : 0) + netFromTo;
+
+    // An arrow that would break the cap is shown disabled rather than left
+    // live and silently ignored - the player has to be able to see that the
+    // island is full, not discover it by clicking.
+    const fromToBlocked = fromWorkerCount <= 0 || (toCap !== null && toTotal >= toCap);
+    const toFromBlocked = toWorkerCount <= 0 || (fromCap !== null && fromTotal >= fromCap);
+
+    const occupancy = (total, cap) => cap === null
+      ? 'no worker limit'
+      : `${total}/${cap} spaces used (all players)`;
+    const arrowTitle = (blocked, sourceEmpty, destId, destCap) => {
+      if (!blocked) return 'Move one worker across the bridge';
+      if (sourceEmpty) return 'No worker left to move';
+      return `${getIslandName(destId)} is full - ${destCap} spaces, counting every player's workers`;
+    };
+    const arrowStyle = blocked => blocked
+      ? 'opacity: 0.35; cursor: not-allowed;'
+      : 'cursor: pointer;';
+
     // Calculate dialog position (center it on the board)
     const dialogWidth = 400;
-    const dialogHeight = 280;
+    const dialogHeight = 310;   // room for the "spaces used" line under each island
     const dialogLeft = (boardWidthPx - dialogWidth) / 2;
     const dialogTop = (boardHeightPx - dialogHeight) / 2;
 
@@ -2384,16 +2415,22 @@ function renderBoardSimple(gameState, svgContainer) {
             <div style="color: var(--text); font-weight: bold; margin-bottom: 15px; font-size: 14px;">${getIslandName(bridgeMovementData.fromIslandId)}</div>
             <div style="background: var(--bg-dark); padding: 15px 20px; border-radius: 4px; border: 1px solid var(--copper); min-width: 80px;">
               <div style="color: var(--cream); font-size: 24px; font-weight: bold;">${fromWorkerCount}</div>
-              <div style="color: var(--copper); font-size: 11px; margin-top: 5px;">Workers</div>
+              <div style="color: var(--copper); font-size: 11px; margin-top: 5px;">Your workers</div>
             </div>
+            <div style="color: var(--copper); font-size: 10px; margin-top: 6px;"
+                 title="Island worker limit counts every player's workers">${occupancy(fromTotal, fromCap)}</div>
           </div>
 
           <!-- Movement controls -->
           <div style="display: flex; flex-direction: column; gap: 25px; align-items: center;">
             <!-- From → To -->
-            <button class="ff-movement-btn" data-direction="fromTo" style="width: 40px; height: 40px; padding: 0; border: 2px solid var(--copper); background: var(--bg-dark); color: var(--copper); cursor: pointer; border-radius: 4px; font-size: 20px; font-weight: bold;">→</button>
+            <button class="ff-movement-btn" data-direction="fromTo" ${fromToBlocked ? 'disabled' : ''}
+                    title="${arrowTitle(fromToBlocked, fromWorkerCount <= 0, bridgeMovementData.toIslandId, toCap)}"
+                    style="width: 40px; height: 40px; padding: 0; border: 2px solid var(--copper); background: var(--bg-dark); color: var(--copper); border-radius: 4px; font-size: 20px; font-weight: bold; ${arrowStyle(fromToBlocked)}">→</button>
             <!-- To → From -->
-            <button class="ff-movement-btn" data-direction="toFrom" style="width: 40px; height: 40px; padding: 0; border: 2px solid var(--copper); background: var(--bg-dark); color: var(--copper); cursor: pointer; border-radius: 4px; font-size: 20px; font-weight: bold;">←</button>
+            <button class="ff-movement-btn" data-direction="toFrom" ${toFromBlocked ? 'disabled' : ''}
+                    title="${arrowTitle(toFromBlocked, toWorkerCount <= 0, bridgeMovementData.fromIslandId, fromCap)}"
+                    style="width: 40px; height: 40px; padding: 0; border: 2px solid var(--copper); background: var(--bg-dark); color: var(--copper); border-radius: 4px; font-size: 20px; font-weight: bold; ${arrowStyle(toFromBlocked)}">←</button>
           </div>
 
           <!-- To island -->
@@ -2401,8 +2438,10 @@ function renderBoardSimple(gameState, svgContainer) {
             <div style="color: var(--text); font-weight: bold; margin-bottom: 15px; font-size: 14px;">${getIslandName(bridgeMovementData.toIslandId)}</div>
             <div style="background: var(--bg-dark); padding: 15px 20px; border-radius: 4px; border: 1px solid var(--copper); min-width: 80px;">
               <div style="color: var(--cream); font-size: 24px; font-weight: bold;">${toWorkerCount}</div>
-              <div style="color: var(--copper); font-size: 11px; margin-top: 5px;">Workers</div>
+              <div style="color: var(--copper); font-size: 11px; margin-top: 5px;">Your workers</div>
             </div>
+            <div style="color: var(--copper); font-size: 10px; margin-top: 6px;"
+                 title="Island worker limit counts every player's workers">${occupancy(toTotal, toCap)}</div>
           </div>
         </div>
 

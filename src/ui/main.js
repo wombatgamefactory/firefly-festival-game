@@ -20,6 +20,7 @@ import { PROSPERITY, LUCKY_FISH_COSTS } from '../engine/rules.js';
 import {
   getIslandWorkerCap,
   countAllWorkersOnIsland,
+  islandHasRoomForWorker,
   findMovementDestinations,
 } from '../engine/movement.js';
 import { getIslandName } from '../engine/boards.js';
@@ -637,24 +638,42 @@ function onPlayerAction(actionOrType) {
     const baseFromWorkers = fromIsland?.workers?.[currentPlayer.id] || 0;
     const baseToWorkers = toIsland?.workers?.[currentPlayer.id] || 0;
 
+    // The island worker cap (§5.3) applies to THIS movement exactly as it does
+    // to a Move 3: the dialog used to check only that the sending island still
+    // had a worker, so a bridge to a small island let the player walk 5, 6, any
+    // number of workers onto a 4-space island. The cap counts every player's
+    // workers, and the movements are previews until Confirm, so the pending net
+    // change has to be handed to the check as well.
+    const netFromTo = bridgeMovementMode.fromToCount - bridgeMovementMode.toFromCount;
+
     if (direction === 'fromTo') {
       // Moving from left to right (reducing FROM, increasing TO)
       // Current FROM count = baseFromWorkers - fromToCount + toFromCount
       const currentFromWorkers = baseFromWorkers - bridgeMovementMode.fromToCount + bridgeMovementMode.toFromCount;
-      if (currentFromWorkers > 0) {
-        bridgeMovementMode.fromToCount += delta;
-        storeBridgeMovementData();
-        updateGameDisplay(gameState);
+      if (currentFromWorkers <= 0) return;
+
+      if (!islandHasRoomForWorker(gameState, bridgeMovementMode.toIslandId, netFromTo)) {
+        reportBridgeMovementFull(bridgeMovementMode.toIslandId, netFromTo);
+        return;
       }
+
+      bridgeMovementMode.fromToCount += delta;
+      storeBridgeMovementData();
+      updateGameDisplay(gameState);
     } else if (direction === 'toFrom') {
       // Moving from right to left (reducing TO, increasing FROM)
       // Current TO count = baseToWorkers + fromToCount - toFromCount
       const currentToWorkers = baseToWorkers + bridgeMovementMode.fromToCount - bridgeMovementMode.toFromCount;
-      if (currentToWorkers > 0) {
-        bridgeMovementMode.toFromCount += delta;
-        storeBridgeMovementData();
-        updateGameDisplay(gameState);
+      if (currentToWorkers <= 0) return;
+
+      if (!islandHasRoomForWorker(gameState, bridgeMovementMode.fromIslandId, -netFromTo)) {
+        reportBridgeMovementFull(bridgeMovementMode.fromIslandId, -netFromTo);
+        return;
       }
+
+      bridgeMovementMode.toFromCount += delta;
+      storeBridgeMovementData();
+      updateGameDisplay(gameState);
     }
     return;
   }
@@ -1975,6 +1994,29 @@ function storeBridgeMovementData() {
     const dataStr = JSON.stringify(bridgeMovementMode);
     modeInfo.dataset.bridgeMovementData = dataStr;
   }
+}
+
+/**
+ * Say why a worker cannot cross the bridge just built, and record it.
+ *
+ * The arrow is disabled once the far island is full, so this normally only
+ * fires for a click that beat the re-render. It still says it out loud rather
+ * than dying quietly: "the button did nothing" is the hardest kind of refusal
+ * to report, and the log line is what a bug report needs (Move 3 explains its
+ * own refusals the same way).
+ */
+function reportBridgeMovementFull(islandId, pendingArrivals) {
+  const cap = getIslandWorkerCap(gameState, islandId);
+  const here = countAllWorkersOnIsland(gameState.islands[islandId]) + pendingArrivals;
+
+  logEvent('ui', `Bridge movement refused: ${islandId} is full`, {
+    islandId,
+    cap,
+    projectedWorkers: here,
+    pendingArrivals,
+  });
+
+  alert(`${getIslandName(islandId)} is full - ${cap} worker spaces, counting every player's workers.`);
 }
 
 function getStartingLocations(island) {

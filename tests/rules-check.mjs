@@ -40,10 +40,11 @@ const VERBOSE = Boolean(args.verbose);
 // Imports (the engine may be mid-edit — fail loudly but cleanly)
 // ---------------------------------------------------------------------------
 
-let engine, scoring, rules;
+let engine, scoring, rules, movement;
 try {
   engine = await import('../src/engine/game.js');
   scoring = await import('../src/engine/scoring.js');
+  movement = await import('../src/engine/movement.js');
   // The Firefly rate is read from the constant rather than copied into the
   // expectations below: BAL-4 moved it from 2 to 1, and every check that had
   // baked the arithmetic in failed for a balance change rather than a defect.
@@ -57,6 +58,7 @@ try {
 const { createGame, holdFestival, move3, endTurn, checkEndGame, calculateFinalScores,
         getValidActions } = engine;
 const { getIslandGroupSize, getChainBonus } = scoring;
+const { islandHasRoomForWorker } = movement;
 const FIREFLY_PER_WORKER = rules.FESTIVAL.fireflyBonusPerWorker;
 
 // ---------------------------------------------------------------------------
@@ -459,6 +461,61 @@ check('D7', 'worker cap is enforced — moving onto a full island is rejected', 
   );
   assert.strictEqual(gs.islands[to].workers[0], 4, 'rejected move still mutated the destination island');
   assert.strictEqual(gs.islands[from].workers[0], 1, 'rejected move still removed the worker from the source island');
+});
+
+// ---------------------------------------------------------------------------
+// D7b — the worker cap held for Move 3 but NOT for the movement offered right
+// after a bridge is built. That dialog checked only that the sending island
+// still had a worker of yours, applied the movements to the board itself, and
+// never asked the engine anything — so a bridge to a small island let you walk
+// as many workers as you liked onto its 4 spaces.
+//
+// The dialog now asks islandHasRoomForWorker(), which is what this covers: the
+// cap counts EVERY player's workers, and the dialog's movements are previews,
+// so the pending net change has to count too.
+// ---------------------------------------------------------------------------
+
+check('D7b', 'islandHasRoomForWorker respects the shared cap and pending arrivals', () => {
+  const gs = newGame(2);
+  clearWorkers(gs);
+  const conn = pickInlandConnection(gs);
+  const from = conn.from;
+  const to = conn.to;
+  setTile(gs, from, { size: 'small', vp: 2 });
+  setTile(gs, to, { size: 'small', vp: 2 });   // workerCap 4
+
+  // Two of P0's and one of P1's — 3 of the 4 spaces are gone, and the third is
+  // an opponent's, which the pre-fix dialog could not see at all.
+  setWorkers(gs, to, { 0: 2, 1: 1 });
+  setWorkers(gs, from, { 0: 5 });
+
+  assert.strictEqual(
+    islandHasRoomForWorker(gs, to), true,
+    `${to} holds 3 of 4 workers and was reported full`
+  );
+  assert.strictEqual(
+    islandHasRoomForWorker(gs, to, 1), false,
+    `${to} accepted a 5th worker: one already queued in the dialog plus one more, on a cap of 4`
+  );
+
+  // A start island is uncapped (§5.3) and must stay that way.
+  const starter = Object.keys(gs.islands).find(id => gs.islands[id].isStarter);
+  assert.strictEqual(
+    islandHasRoomForWorker(gs, starter, 99), true,
+    `start island ${starter} reported itself full — starters have no worker limit`
+  );
+
+  // The same arithmetic the dialog runs: walk workers across one at a time and
+  // it must refuse the one that would make 5.
+  let queued = 0;
+  for (let i = 0; i < 5; i++) {
+    if (!islandHasRoomForWorker(gs, to, queued)) break;
+    queued++;
+  }
+  assert.strictEqual(
+    queued, 1,
+    `the bridge dialog would have sent ${queued} workers onto an island with 1 space left`
+  );
 });
 
 // ---------------------------------------------------------------------------
