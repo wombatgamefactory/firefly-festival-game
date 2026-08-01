@@ -535,6 +535,28 @@ expect('no player has negative coins', () => {
   }
 });
 
+// The table above has always COUNTED refused actions; nothing ever failed on
+// them, so a bot proposing a move the engine rejects showed up as a number
+// nobody was reading. It is never benign: a refusal leaves the state untouched,
+// so in the real UI loop the same bot re-proposes the same move against the
+// same board forever (bug ffbug-20260801-164532-w780 — the bot offered a
+// fish-bought Prosperity, which §7.4 does not sell, and hung the game).
+//
+// Every proposal here comes from getValidActions() and the bot planners, so any
+// refusal at all means the bot and the engine disagree about the rules.
+expect('the engine refused no action the bots proposed', () => {
+  const refused = [...stats.entries()].filter(([, s]) => s.fail > 0);
+  assert.strictEqual(
+    refused.length,
+    0,
+    'the bots proposed actions the engine threw on:\n' +
+      refused.map(([type, s]) =>
+        `         ${type}: ${s.fail}/${s.attempts} refused — ` +
+        [...s.errors.keys()].join(' | ')
+      ).join('\n')
+  );
+});
+
 console.log('-'.repeat(78));
 console.log('ASSERTIONS');
 console.log('-'.repeat(78));

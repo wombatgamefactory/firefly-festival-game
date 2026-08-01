@@ -187,6 +187,21 @@ const SIDE_ACTION_TYPES = [
  * every other one and needs no table of its own. The lists above are complete.
  */
 
+/**
+ * What a Lucky Fish may buy (§7.4): "one of the 4 main actions (Build a Bridge,
+ * Build a Pagoda, Move 3, Hold a Festival)". Prosperity is a main action, so it
+ * belongs in MAIN_ACTION_TYPES above and is gated by mainActionDone - but it is
+ * NOT on the fish's menu, and spendLuckyFish() in game.js throws on it.
+ *
+ * This must be its own list rather than a filter over MAIN_ACTION_TYPES because
+ * the two answer different questions: "does this spend my main action?" (yes for
+ * Prosperity) and "can a fish pay for this?" (no). BAL-19 added Prosperity to
+ * the first and the fish planner, reading the first, started offering it - the
+ * bot then proposed a fish-bought Prosperity every turn, the engine refused it
+ * every turn, and the AI loop retried forever (bug ffbug-20260801-164532-w780).
+ */
+const LUCKY_FISH_ACTION_TYPES = ['bridge', 'pagoda', 'festival', 'move3'];
+
 // ---------------------------------------------------------------------------
 // Decision
 // ---------------------------------------------------------------------------
@@ -1347,6 +1362,28 @@ export function planLuckyFish(gameState, playerId) {
   const player = gameState.players[playerId];
   if (!player) return null;
 
+  // Dean, 1 Aug 2026, on the play this used to gate: taking Prosperity for 3
+  // coins and then spending a fish that costs 3 is a wasted fish for no gain -
+  // the coins arrive and leave in the same turn, and the play that was always
+  // available is to take the action the fish would have bought as your MAIN
+  // action, for free, and keep the fish. He is right about the play, and the
+  // bot does it on roughly 6% of its fish spends (29 of 476, measured as the
+  // control seat of the harness below).
+  //
+  // A gate HERE nevertheless made the bot WORSE, measurably: 25.3% and 33.6%
+  // win rate over two 3-player runs against 36.7% and 35.8% for the ungated
+  // control (tests/tmp/h2h-prosperity-fish.mjs). By the time this function is
+  // reached, Prosperity is already committed as the main action - refusing the
+  // fish does not buy back that choice, it just collapses the turn into "+3
+  // coins and nothing else". The mistake is upstream, in preferring Prosperity
+  // to the action the fish then goes and buys, so a fix belongs in
+  // scoreProsperity(). Blocking the second half of a bad pair is worse than
+  // letting it finish.
+  //
+  // The blunt upstream version - suppress Prosperity whenever a fish is
+  // affordable - measured as noise either way (37.5% / 33.3%), so nothing is
+  // shipped here yet. The harness is left in place to test a sharper one.
+
   const placed = player.fishPlaced || 0;
   if (placed >= LUCKY_FISH_COSTS.length) return null;   // all of them already in the Palace
   if ((player.fish || 0) <= 0) return null;
@@ -1410,9 +1447,11 @@ export function planExtraMainActions(gameState, playerId, luckyFishCost = 0) {
   const options = [];
 
   for (const action of getValidActions(probe, playerId)) {
-    // Main actions only - which is also what stops this recursing back into the
-    // fish through evaluateAction().
-    if (!MAIN_ACTION_TYPES.includes(action.type)) continue;
+    // The four actions a fish may buy and nothing else - which is also what
+    // stops this recursing back into the fish through evaluateAction(). Note
+    // this is LUCKY_FISH_ACTION_TYPES, not MAIN_ACTION_TYPES: Prosperity is a
+    // main action that a fish cannot pay for (§7.4).
+    if (!LUCKY_FISH_ACTION_TYPES.includes(action.type)) continue;
 
     const scored = evaluateAction(probe, action, playerId);
     if (!scored) continue;

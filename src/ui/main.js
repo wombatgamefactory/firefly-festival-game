@@ -182,7 +182,27 @@ function onGameStart(playerConfigs, options = {}) {
   autoPlayGame();
 }
 
+/**
+ * How many illegal proposals in a row from one bot before its turn is taken off
+ * it. A refused action leaves the game state untouched, so a bot that proposes
+ * the same illegal move deterministically - which the heuristic bot does, being
+ * deterministic by design - would propose it again forever and hang the game
+ * with no way out for the human (bug ffbug-20260801-164532-w780: a fish-bought
+ * Prosperity, refused once every 800ms until the tab was closed).
+ *
+ * Above 1 because a refusal can also be a one-off: a bot's second choice may
+ * well be legal where its first was not. Ending the turn is the safe floor -
+ * a bot that forfeits a turn costs the game one turn of quality, where a bot
+ * that spins costs the whole game.
+ */
+const MAX_AI_FAILURES_PER_TURN = 3;
+
 async function autoPlayGame() {
+  // Reset on every applied action, so this counts CONSECUTIVE refusals rather
+  // than refusals over the game - a bot that fails, recovers and fails again
+  // ten turns later is not stuck.
+  let consecutiveFailures = 0;
+
   while (!gameState.gameOver && !isProcessing) {
     const currentPlayer = gameState.players[gameState.currentPlayerIndex];
 
@@ -233,31 +253,54 @@ async function autoPlayGame() {
         if (wasFestival && result && hasHumanPlayer()) {
           await showFestivalResult(result);
         }
+
+        consecutiveFailures = 0;
       } catch (e) {
         // A bot proposing an illegal action means the bot and the engine
         // disagree about the rules, which is a real bug and not just noise —
         // the decision is logged alongside the message so it can be replayed.
+        consecutiveFailures++;
         logEvent('error', `AI action failed: ${e.message}`, {
           player: currentPlayer.name,
           playerId: currentPlayer.id,
           decision,
+          consecutiveFailures,
         });
         console.error('AI action failed:', e.message);
+
+        // Nothing was applied, so the next pass round the loop asks the same
+        // bot the same question about the same state. Take the turn off it
+        // rather than ask again forever.
+        if (consecutiveFailures >= MAX_AI_FAILURES_PER_TURN) {
+          logEvent('error',
+            `AI stuck after ${consecutiveFailures} refused actions - ending its turn`,
+            { player: currentPlayer.name, playerId: currentPlayer.id, decision });
+          endBotTurn(currentPlayer, 'stuck');
+          consecutiveFailures = 0;
+        }
       }
     } else {
-      // End turn
-      logAction('endTurn', { via: 'ai', reason: decision ? 'bot passed' : 'no decision' },
-        currentPlayer);
-      endTurn(gameState);
-      checkEndGame(gameState);
-      updateGameDisplay(gameState);
-
-      if (gameState.gameOver) {
-        showEndScreen();
-      }
+      endBotTurn(currentPlayer, decision ? 'bot passed' : 'no decision');
+      consecutiveFailures = 0;
     }
 
     isProcessing = false;
+  }
+}
+
+/**
+ * Close out a bot's turn and settle the board afterwards. Shared by the two
+ * ways a bot turn ends — it passed, or it was taken off it for being stuck —
+ * so the end-game check can never be skipped on one path and not the other.
+ */
+function endBotTurn(currentPlayer, reason) {
+  logAction('endTurn', { via: 'ai', reason }, currentPlayer);
+  endTurn(gameState);
+  checkEndGame(gameState);
+  updateGameDisplay(gameState);
+
+  if (gameState.gameOver) {
+    showEndScreen();
   }
 }
 
