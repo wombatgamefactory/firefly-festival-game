@@ -522,7 +522,7 @@ export function buildPagoda(gameState, islandId) {
   // the island." `sorinCapped` is set by holdFestival() whether or not a Sorin
   // was left in the supply, so this closes the island either way.
   if (islandState.pagoda.sorinCapped) {
-    throw new Error('This island has already hosted a festival — no further pagoda floors (its pagoda is capped)');
+    throw new Error('This island has already hosted a festival - no further pagoda floors (its pagoda is capped)');
   }
 
   // Validate: pagoda height < 5
@@ -741,7 +741,7 @@ export function holdFestival(gameState, islandId) {
   if (bridgeCount < pagodaHeight) {
     throw new Error(
       `Pagoda is ${pagodaHeight} floor(s) but only ${bridgeCount} bridge(s) ` +
-      `touch this island — it needs at least ${pagodaHeight}`
+      `touch this island - it needs at least ${pagodaHeight}`
     );
   }
 

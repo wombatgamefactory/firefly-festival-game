@@ -743,7 +743,7 @@ function bridgeBuildBlockReason(state, conn, playerId, ctx) {
 
   // §5.1 — a bridge must start or end where you already stand.
   if (!ctx.playerHasWorkerOnEither) {
-    return `You have no worker on ${fromName} or ${toName} — a bridge must start or end on an island where you have a worker.`;
+    return `You have no worker on ${fromName} or ${toName} - a bridge must start or end on an island where you have a worker.`;
   }
 
   // B10 (§5.1) — at most three bridges may share one island pair.
@@ -756,7 +756,7 @@ function bridgeBuildBlockReason(state, conn, playerId, ctx) {
   // a pair with no straight line at all is board data they can do nothing about.
   if (!ctx.lane) {
     if (!ctx.allLanes || ctx.allLanes.length === 0) {
-      return `${fromName} and ${toName} do not share a clear straight line — bridges are orthogonal only, so no bridge can ever be built between them.`;
+      return `${fromName} and ${toName} do not share a clear straight line - bridges are orthogonal only, so no bridge can ever be built between them.`;
     }
     return `Every straight route between ${fromName} and ${toName} is already occupied by a bridge.`;
   }

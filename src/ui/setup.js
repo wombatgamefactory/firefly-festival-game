@@ -24,7 +24,7 @@ export function renderSetupScreen(container, onGameStart) {
         <h1 class="ff-visually-hidden">Firefly Festival</h1>
 
         <figure class="ff-setup__hero">
-          <img src="images/splash_hero.jpg" alt="Firefly Festival — lantern-lit islands joined by wooden bridges at sunset" />
+          <img src="images/splash_hero.jpg" alt="Firefly Festival - lantern-lit islands joined by wooden bridges at sunset" />
         </figure>
 
         <p class="ff-setup__hook">A route-building game with a third dimension</p>
@@ -56,7 +56,7 @@ export function renderSetupScreen(container, onGameStart) {
               <span class="ff-setup__switch-track" aria-hidden="true"><span class="ff-setup__switch-thumb"></span></span>
               <span class="ff-setup__switch-text">
                 <strong>Randomise water rewards</strong>
-                <small>Same rewards, same spots &mdash; shuffled between them.</small>
+                <small>Same rewards, same spots - shuffled between them.</small>
               </span>
             </label>
           </div>
@@ -74,7 +74,7 @@ export function renderSetupScreen(container, onGameStart) {
           <h2 class="ff-setup__h2">About the Game</h2>
           <p>
             Every tower is a promise your bridges must keep. Bridges spread your network
-            outward, pagodas push your skyline upward &mdash; and neither can grow
+            outward, pagodas push your skyline upward - and neither can grow
             without the other.
           </p>
           <p>
@@ -82,7 +82,7 @@ export function renderSetupScreen(container, onGameStart) {
             erupt, and arrive before the fireworks do.
           </p>
           <p class="ff-setup__pitch">
-            Born from the classic Japanese bridge puzzle &mdash; like
+            Born from the classic Japanese bridge puzzle - like
             <em>Ticket to Ride</em> meets <em>Through the Desert</em>.
           </p>
         </section>
@@ -108,7 +108,7 @@ export function renderSetupScreen(container, onGameStart) {
             <li>
               <img src="images/action_festival.png" alt="" />
               <h3>Call a Festival</h3>
-              <p>Score for pieces on the island &mdash; then again for every neighbour your fireworks reach.</p>
+              <p>Score for pieces on the island - then again for every neighbour your fireworks reach.</p>
             </li>
           </ul>
         </section>
@@ -116,7 +116,7 @@ export function renderSetupScreen(container, onGameStart) {
         <ul class="ff-setup__features">
           <li><strong>Strong table presence.</strong> Pagodas and bridges grow the board into a three-dimensional archipelago.</li>
           <li><strong>One action per turn.</strong> Lightning-fast turns with little downtime.</li>
-          <li><strong>Friendly rivalry.</strong> You compete through position and timing &mdash; no attacks, no take-that.</li>
+          <li><strong>Friendly rivalry.</strong> You compete through position and timing - no attacks, no take-that.</li>
           <li><strong>Different every game.</strong> Variable goals and a randomised archipelago reshape the puzzle each time.</li>
         </ul>
 

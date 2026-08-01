@@ -223,11 +223,11 @@ export function getMove3BlockReason(gameState, playerId) {
   }
 
   if (sawUnaffordable) {
-    return 'No worker can move — the only crossings open to you are rival bridges, '
+    return 'No worker can move - the only crossings open to you are rival bridges, '
       + 'and you cannot afford the toll';
   }
   if (sawFull) {
-    return 'No worker can move — every island your workers can reach is full';
+    return 'No worker can move - every island your workers can reach is full';
   }
-  return 'No worker can move — none of your workers stands at a bridge they can cross';
+  return 'No worker can move - none of your workers stands at a bridge they can cross';
 }

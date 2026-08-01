@@ -466,7 +466,7 @@ function closeModal() {
 
 function attachDrag(handle) {
   handle.classList.add('ff-bug-head--draggable');
-  handle.title = 'Drag to move this window — double-click to re-centre it';
+  handle.title = 'Drag to move this window - double-click to re-centre it';
   handle.addEventListener('pointerdown', onDragPointerDown);
   handle.addEventListener('pointermove', onDragPointerMove);
   handle.addEventListener('pointerup', onDragPointerUp);
@@ -826,7 +826,7 @@ function renderFormView() {
 
   form.appendChild(viewHeader(
     'Report a bug',
-    `Tell us what went wrong. We’ll save a file describing the game exactly as it is right now — nothing about your game changes, and you can carry on playing straight afterwards. You’ll then be asked to email that file to ${SUPPORT_EMAIL}. Drag the title bar above if this window is covering the part of the map you need to look at.`,
+    `Tell us what went wrong. We’ll save a file describing the game exactly as it is right now - nothing about your game changes, and you can carry on playing straight afterwards. You’ll then be asked to email that file to ${SUPPORT_EMAIL}. Drag the title bar above if this window is covering the part of the map you need to look at.`,
   ));
 
   const summary = el('p', 'ff-bug-summary', describeSnapshot(stashedSnapshot));
@@ -861,7 +861,7 @@ function renderFormView() {
   const expected = el('textarea', 'ff-bug-input ff-bug-textarea');
   expected.name = 'expected';
   expected.rows = 3;
-  expected.placeholder = 'Optional — what you thought would happen instead.';
+  expected.placeholder = 'Optional - what you thought would happen instead.';
   form.appendChild(field('What did you expect?', expected));
 
   const includeSvg = el('input');
@@ -1064,9 +1064,9 @@ function downloadJson(filename, payload) {
 function supportMailtoHref(report, filename) {
   const id = (report && report.id) || '(unknown)';
   const title = (report && report.report && report.report.title) || 'Bug report';
-  const subject = `Firefly Festival bug report — ${title}`;
+  const subject = `Firefly Festival bug report - ${title}`;
   const body = [
-    'Please attach the report file before sending — it is the whole point of the email!',
+    'Please attach the report file before sending - it is the whole point of the email!',
     '',
     `File to attach:  ${filename}`,
     'Where to find it:  your Downloads folder',
@@ -1082,7 +1082,7 @@ function renderConfirmationView({ report, filename, json, downloaded, archiveRes
   const view = el('div', 'ff-bug-done');
 
   view.appendChild(viewHeader(
-    'Thank you — report saved',
+    'Thank you - report saved',
     downloaded
       ? 'Your report has been downloaded. Nothing in your game has changed; press Back to game and carry on.'
       : 'Your browser blocked the download. Use “Copy full report to clipboard” below and paste it somewhere safe.',
@@ -1090,7 +1090,7 @@ function renderConfirmationView({ report, filename, json, downloaded, archiveRes
 
   const facts = el('dl', 'ff-bug-facts');
   addFact(facts, 'File', filename);
-  addFact(facts, 'Saved to', downloaded ? 'your Downloads folder' : 'not saved — see above');
+  addFact(facts, 'Saved to', downloaded ? 'your Downloads folder' : 'not saved - see above');
   addFact(facts, 'Report ID', (report && report.id) || '(none)');
   addFact(facts, 'Size', formatBytes(json.length));
   view.appendChild(facts);
@@ -1099,7 +1099,7 @@ function renderConfirmationView({ report, filename, json, downloaded, archiveRes
      on SUPPORT_EMAIL. Built with createElement/textContent rather than a
      template string because `filename` contains the player's own typed title. */
   const callout = el('div', 'ff-bug-callout');
-  callout.appendChild(el('p', 'ff-bug-callout__title', 'One last step — please email us the file'));
+  callout.appendChild(el('p', 'ff-bug-callout__title', 'One last step - please email us the file'));
 
   const line = el('p', 'ff-bug-callout__body');
   line.appendChild(document.createTextNode('Attach '));
@@ -1141,13 +1141,13 @@ function renderConfirmationView({ report, filename, json, downloaded, archiveRes
 
   actions.appendChild(button('ff-bug-btn ff-bug-btn--ghost', 'Copy report ID', async () => {
     const ok = await copyText((report && report.id) || '');
-    say(ok ? 'Report ID copied.' : 'Copying isn’t available here — the ID is shown above.');
+    say(ok ? 'Report ID copied.' : 'Copying isn’t available here - the ID is shown above.');
   }));
   actions.appendChild(button('ff-bug-btn ff-bug-btn--ghost', 'Copy full report to clipboard', async () => {
     const ok = await copyText(json);
     say(ok
       ? 'Full report copied to the clipboard.'
-      : 'Copying isn’t available here — use the downloaded file instead.');
+      : 'Copying isn’t available here - use the downloaded file instead.');
   }));
   const back = button('ff-bug-btn ff-bug-btn--primary', 'Back to game', closeModal);
   back.setAttribute('data-autofocus', '');
@@ -1281,7 +1281,7 @@ function renderArchiveView() {
 
   view.appendChild(viewHeader(
     'Past reports',
-    'Reports are kept in this browser only — at most 20 of them, and never more than about 4 MB. Downloading again gives you the same file.',
+    'Reports are kept in this browser only - at most 20 of them, and never more than about 4 MB. Downloading again gives you the same file.',
   ));
 
   if (reports.length === 0) {

@@ -428,7 +428,7 @@ function onPlayerAction(actionOrType) {
   // the player saying they are done.
   if (action.type === 'endTurn') {
     if (!gameState.players[gameState.currentPlayerIndex].isHuman) {
-      logEvent('ui', 'End Turn ignored — it is not a human player’s turn', {
+      logEvent('ui', 'End Turn ignored - it is not a human player’s turn', {
         currentPlayerIndex: gameState.currentPlayerIndex,
       });
       return; // Not your turn to end
@@ -814,7 +814,7 @@ function onPlayerAction(actionOrType) {
 function enterMainActionMode(actionType) {
   const bonusFlag = pendingEntitlementFor(gameState.turnState, actionType);
   const banner = describeEntitlement(bonusFlag);
-  const prefix = banner ? `${banner} — ` : '';
+  const prefix = banner ? `${banner} - ` : '';
 
   currentActionMode = actionType;
   actionModeData = { bonusFlag };
@@ -853,7 +853,7 @@ function enterSideActionMode(actionType) {
   actionModeData = {};
 
   const messages = {
-    publicGoal: 'Pick a public goal stack whose condition you meet — met stacks are highlighted in the Goal Zone.',
+    publicGoal: 'Pick a public goal stack whose condition you meet - met stacks are highlighted in the Goal Zone.',
     privateGoal: 'Reveal a private goal you have met to score its VP. One goal a turn, '
       + 'public or private.',
     fish: 'Spend a fish (your next costs '
@@ -1290,7 +1290,7 @@ export function startRecruitMode(count, onComplete, options = {}) {
       ? `The water reward on your new bridge owes you ${count} worker${count === 1 ? '' : 's'}`
       : `You are owed ${count} recruited worker${count === 1 ? '' : 's'}`;
     const why = player.workersInPersonalSupply <= 0
-      ? 'but your personal supply is empty — every one of your workers is already on the board.'
+      ? 'but your personal supply is empty - every one of your workers is already on the board.'
       : (recruitMode.source === 'bridge'
         ? `but ${recruitMode.bridgeIslands.join(' and ')} are both full, and the worker must go on `
           + 'one of the two islands the bridge connects.'
@@ -1395,7 +1395,7 @@ function handleRecruitClick(islandId) {
     });
     if (recruitMode.source === 'bridge') {
       alert(`This worker came from a water reward on the bridge you just built, so it must go `
-        + `on ${recruitMode.bridgeIslands.join(' or ')} — the two islands that bridge connects.`);
+        + `on ${recruitMode.bridgeIslands.join(' or ')} - the two islands that bridge connects.`);
     } else {
       alert(`Recruited workers are placed on a start island. Pick `
         + `${getRecruitTargets(gameState).join(' or ') || 'a start island'}.`);
@@ -1411,7 +1411,7 @@ function handleRecruitClick(islandId) {
 
   const cap = getIslandWorkerCap(gameState, islandId);
   if (cap !== null && countAllWorkersOnIsland(island) >= cap) {
-    alert(`${islandId} is full — ${cap} workers is its cap, counting every player's workers.`);
+    alert(`${islandId} is full - ${cap} workers is its cap, counting every player's workers.`);
     return;
   }
 
@@ -1551,16 +1551,16 @@ function refreshMove3Mode() {
   }
 
   const used = move3Mode.used;
-  const bonusPrefix = move3Mode.bonusFlag ? `${describeEntitlement(move3Mode.bonusFlag)} — ` : '';
+  const bonusPrefix = move3Mode.bonusFlag ? `${describeEntitlement(move3Mode.bonusFlag)} - ` : '';
   let message;
   if (move3Mode.sourceIslandId) {
-    message = `Move ${used + 1} of ${MOVE3_MAX} — moving from ${move3Mode.sourceIslandId}. `
+    message = `Move ${used + 1} of ${MOVE3_MAX} - moving from ${move3Mode.sourceIslandId}. `
       + 'Free anywhere in your own bridge network, 1 coin for one hop across a rival bridge. '
       + `Click ${move3Mode.sourceIslandId} again to pick a different worker.`;
   } else if (used >= MOVE3_MAX) {
-    message = `Move ${MOVE3_MAX} of ${MOVE3_MAX} — all moves used.`;
+    message = `Move ${MOVE3_MAX} of ${MOVE3_MAX} - all moves used.`;
   } else {
-    message = `Move ${used + 1} of ${MOVE3_MAX} — click an island where you have a worker.`;
+    message = `Move ${used + 1} of ${MOVE3_MAX} - click an island where you have a worker.`;
   }
   setActionModeInfo('move3', bonusPrefix + message);
 
@@ -1616,7 +1616,7 @@ function handleMove3IslandClick(islandId) {
       alert(`${islandId} is not one movement from ${move3Mode.sourceIslandId}.\n\n`
         + 'One movement is either a run through your OWN connected bridges (any length, free), '
         + 'or a single hop across ONE rival bridge (1 coin). Going through rival territory and '
-        + 'out the other side costs a separate movement for each leg — queue them one at a time.');
+        + 'out the other side costs a separate movement for each leg - queue them one at a time.');
     }
     return;
   }

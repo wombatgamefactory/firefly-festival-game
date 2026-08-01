@@ -278,12 +278,12 @@ export function getPagodaBlockReason(gameState, islandId, playerId) {
 
   // B4 (§5.2) — never on a start island
   if (island.isStarter) {
-    return `${islandId} is a start island — pagodas can never be built there.`;
+    return `${islandId} is a start island - pagodas can never be built there.`;
   }
 
   // Q12, 25 July 2026 — a festival seals the island against further floors
   if (island.pagoda && island.pagoda.sorinCapped) {
-    return `${islandId} has already hosted a festival — its pagoda is sealed with a Sōrin, `
+    return `${islandId} has already hosted a festival - its pagoda is sealed with a Sōrin, `
       + 'so no more floors can be added.';
   }
 
@@ -295,7 +295,7 @@ export function getPagodaBlockReason(gameState, islandId, playerId) {
 
   // §5.2 — you must be standing there
   if ((island.workers[playerId] || 0) === 0) {
-    return `You have no worker on ${islandId} — a pagoda may only be built where you stand.`;
+    return `You have no worker on ${islandId} - a pagoda may only be built where you stand.`;
   }
 
   const player = gameState.players[playerId];
@@ -322,10 +322,10 @@ export function getFestivalBlockReason(gameState, islandId, playerId) {
   if (!island) return `${name} is not an island on this board.`;
 
   if (island.isStarter) {
-    return `${name} is a start island — it has no pagoda spot, so it can never host a festival.`;
+    return `${name} is a start island - it has no pagoda spot, so it can never host a festival.`;
   }
   if (island.pagoda && island.pagoda.sorinCapped) {
-    return `${name} has already hosted a festival — its pagoda is sealed with a Sōrin.`;
+    return `${name} has already hosted a festival - its pagoda is sealed with a Sōrin.`;
   }
 
   const size = island.tile ? island.tile.size : null;
@@ -346,7 +346,7 @@ export function getFestivalBlockReason(gameState, islandId, playerId) {
   if (bridgeCount < height) {
     return `The pagoda on ${name} is ${height} floor${height === 1 ? '' : 's'} but only `
       + `${bridgeCount} bridge${bridgeCount === 1 ? '' : 's'} touch${bridgeCount === 1 ? 'es' : ''} it `
-      + `— you need at least ${height}.`;
+      + `- you need at least ${height}.`;
   }
 
   // Req. 3 — one of your own workers must be standing there. This is the LAST
@@ -405,19 +405,19 @@ export function getFestivalReport(gameState, islandId) {
   const name = getIslandName(islandId);
 
   if (island.isStarter) {
-    return `${name} — start island\n`
+    return `${name} - start island\n`
       + 'Start islands have no pagoda spot, so a festival can never be held here.';
   }
 
   const size = island.tile ? island.tile.size : null;
   const spec = size ? ISLAND_SIZES[size] : null;
   const sizeLabel = size ? size.charAt(0).toUpperCase() + size.slice(1) : 'Island';
-  const header = `${name} — ${sizeLabel} island`;
+  const header = `${name} - ${sizeLabel} island`;
 
   // Q12, 25 July 2026 — one festival per island, and the Sōrin is the record of it
   if (island.pagoda && island.pagoda.sorinCapped) {
     return `${header}\nFestival complete.\n`
-      + 'Its pagoda is sealed with a Sōrin — no further festivals, and no further floors.';
+      + 'Its pagoda is sealed with a Sōrin - no further festivals, and no further floors.';
   }
 
   const height = island.pagoda ? island.pagoda.floors.length : 0;
@@ -436,13 +436,13 @@ export function getFestivalReport(gameState, islandId) {
   if (height < minHeight) {
     const short = minHeight - height;
     return `${header}\n${facts}\n`
-      + `No festival yet — the pagoda needs ${short} more floor${short === 1 ? '' : 's'}.`;
+      + `No festival yet - the pagoda needs ${short} more floor${short === 1 ? '' : 's'}.`;
   }
 
   if (bridges < height) {
     const short = height - bridges;
     return `${header}\n${facts}\n`
-      + `No festival yet — not enough bridges: a ${height}-floor pagoda needs ${height} bridges `
+      + `No festival yet - not enough bridges: a ${height}-floor pagoda needs ${height} bridges `
       + `touching the island, and ${short} ${short === 1 ? 'is' : 'are'} missing. `
       + 'Length does not matter, and a second bridge alongside an existing one counts.';
   }
@@ -453,12 +453,12 @@ export function getFestivalReport(gameState, islandId) {
 
   if (eligible.length > 0) {
     return `${header}\n${facts}\n`
-      + `Festival ready — ${joinNames(eligible)} may call a festival here.`;
+      + `Festival ready - ${joinNames(eligible)} may call a festival here.`;
   }
 
   // Ready on paper, but there is nobody here to call it.
   return `${header}\n${facts}\n`
-    + 'No festival yet — nobody has a worker here, and the caller must be present.';
+    + 'No festival yet - nobody has a worker here, and the caller must be present.';
 }
 
 /**
@@ -483,7 +483,7 @@ export function getFestivalIslandReason(gameState, playerId) {
   if (reasons.length < candidates.length) return null;
 
   return candidates.length === 0
-    ? 'No island can host a festival — every pagoda is sealed'
+    ? 'No island can host a festival - every pagoda is sealed'
     : (reasons.length === 1 ? reasons[0] : 'No island meets all three festival requirements yet');
 }
 
@@ -553,7 +553,7 @@ export function getActionUnavailableReason(gameState, actionId) {
       const buildable = gameState.board.islands
         .some(def => getPagodaBlockReason(gameState, def.id, currentPlayer.id) === null);
       if (!buildable) {
-        return 'No island where you can build — you need a worker off the start islands';
+        return 'No island where you can build - you need a worker off the start islands';
       }
       break;
     }
@@ -598,7 +598,7 @@ export function getActionUnavailableReason(gameState, actionId) {
       if (!gameState.publicGoalStacks.some(
         stack => summarisePublicStack(gameState, stack, currentPlayer.id).met
       )) {
-        return 'No public goal is met yet — see the Goal Zone for how close you are';
+        return 'No public goal is met yet - see the Goal Zone for how close you are';
       }
       break;
 
@@ -699,8 +699,8 @@ function renderActionMenu(gameState, container, onPlayerAction) {
         ? describeEntitlement(pendingEntitlementFor(gameState.turnState, action.id))
         : null;
       const title = isAvailable
-        ? (entitlement ? `${action.label} — ${entitlement} available (free)` : action.label)
-        : `${action.label} — ${unavailableReason}`;
+        ? (entitlement ? `${action.label} - ${entitlement} available (free)` : action.label)
+        : `${action.label} - ${unavailableReason}`;
       const isActive = activeMode === action.id;
 
       html += `
@@ -758,7 +758,7 @@ function renderTurnControls(gameState, container, onPlayerAction) {
     : (owesRecruit
       ? 'Place your recruited worker on a glowing island first'
       : (turnState.mainActionDone
-        ? 'Main action taken — safe to end your turn'
+        ? 'Main action taken - safe to end your turn'
         : 'Main action not yet taken'));
   const endTurnTitle = endTurnDisabled
     ? `Waiting for ${currentPlayer.name} (AI) to finish their turn`
@@ -770,8 +770,8 @@ function renderTurnControls(gameState, container, onPlayerAction) {
   const undoTitle = !currentPlayer.isHuman
     ? 'Undo is only available on your own turn'
     : (undoAvailable
-      ? 'Undo the last action (this turn only — End Turn commits)'
-      : 'Nothing to undo — Undo only goes back to the start of your turn');
+      ? 'Undo the last action (this turn only - End Turn commits)'
+      : 'Nothing to undo - Undo only goes back to the start of your turn');
 
   container.innerHTML = `
     <span class="ff-turn-controls-hint">${endTurnHint}</span>
@@ -1061,7 +1061,7 @@ function renderPublicGoalPanel(gameState, container, onPlayerAction) {
           class="ff-panel-button ${summary.met ? 'ff-panel-button--primary' : ''}"
           data-panel-action="claimPublicGoal"
           data-stack-index="${index}"
-          title="${summary.met ? 'Claim this goal' : `Not met yet — ${summary.text}`}"
+          title="${summary.met ? 'Claim this goal' : `Not met yet - ${summary.text}`}"
           ${summary.met ? '' : 'disabled'}
         >${summary.met ? `Claim ${summary.card.vp} VP` : 'Not met'}</button>
       </li>
@@ -1073,7 +1073,7 @@ function renderPublicGoalPanel(gameState, container, onPlayerAction) {
     <div class="ff-action-panel">
       <div class="ff-action-panel-header">
         <span class="ff-action-panel-title">Complete a Public Goal</span>
-        <span class="ff-move-coins">Side action — your main action is untouched</span>
+        <span class="ff-move-coins">Side action - your main action is untouched</span>
       </div>
       <ul class="ff-claim-list">${rows}</ul>
       <div class="ff-action-panel-buttons">
@@ -1136,7 +1136,7 @@ function renderPrivateGoalPanel(gameState, container, onPlayerAction) {
       </div>
       <div class="ff-action-panel-note">
         <strong>Claim</strong> a goal you have met and score the VP printed on it
-        (§7.2). That is your <strong>side action</strong> — one goal per turn,
+        (§7.2). That is your <strong>side action</strong> - one goal per turn,
         public or private.
         ${sideActionDone ? '<em>Your side action is already spent this turn.</em>' : ''}
       </div>
@@ -1209,7 +1209,7 @@ function renderFishPanel(gameState, container, onPlayerAction) {
 
       <div class="ff-action-panel-note">
         <strong>Spend a fish:</strong> place one in the Palace and pay <strong>your own</strong>
-        next price (${LUCKY_FISH_COSTS.join(', then ')} coins — every player climbs their own
+        next price (${LUCKY_FISH_COSTS.join(', then ')} coins - every player climbs their own
         ladder), then immediately take an extra <strong>Bridge, Pagoda, Move 3 or
         Festival</strong> action. The extra action does not use up your main action, and your
         fish all come back when a festival is held on an island where you have a worker.
@@ -1305,8 +1305,8 @@ function renderFishStripHtml(gameState) {
       return `
         <span class="ff-fish-pip ${gone ? 'ff-fish-pip--gone' : ''} ${spent ? 'ff-fish-pip--spent' : ''} ${isNext ? 'ff-fish-pip--next' : ''}"
               ${spent ? `style="background: var(--player-${player.color});"` : ''}
-              title="${cost} coins${gone ? ' — this player does not own that fish'
-                : (spent ? ' — spent' : (isNext ? ' — next for this player' : ''))}">${cost}</span>
+              title="${cost} coins${gone ? ' - this player does not own that fish'
+                : (spent ? ' - spent' : (isNext ? ' - next for this player' : ''))}">${cost}</span>
       `;
     }).join('');
 
@@ -1326,7 +1326,7 @@ function renderFishStripHtml(gameState) {
     <div class="ff-fish-strip">
       <div class="ff-fish-strip-head">
         <img class="ff-fish-strip-icon" src="images/icons/lucky_fish.png" alt="" />
-        <span>Lucky Fish — cost of your next fish</span>
+        <span>Lucky Fish - cost of your next fish</span>
       </div>
       ${rows}
     </div>
@@ -1355,7 +1355,7 @@ function renderMove3Panel(gameState, container, onPlayerAction) {
       </div>
 
       <div class="ff-action-panel-note">
-        Click a worker's island, then where it goes — it moves straight away.
+        Click a worker's island, then where it goes - it moves straight away.
         Free anywhere in your own bridge network; 1 coin for one hop across a rival
         bridge.${spent > 0 ? ` <em>${spent} coin${spent === 1 ? '' : 's'} paid in tolls; ${player.coins} left.</em>` : ''}
       </div>
@@ -1382,7 +1382,7 @@ function renderRecruitPanel(gameState, container, onPlayerAction) {
 
   const legalNames = legal.map(getIslandName);
   const where = isBridge
-    ? `Water reward — place on either island the new bridge connects: <strong>${legalNames.join(' or ') || '—'}</strong>.`
+    ? `Water reward - place on either island the new bridge connects: <strong>${legalNames.join(' or ') || '-'}</strong>.`
     : `Place on either <strong>start island</strong> (${legalNames.join(' or ') || 'both are full'}).`;
 
   container.style.display = 'block';
@@ -1710,7 +1710,7 @@ function renderIslandInfoHtml(gameState, island, sizePx) {
   const capText = spec ? `, room for ${spec.workerCap} workers` : ', no worker limit';
   html += `
     <div class="ff-island-chip ff-island-chip--name"
-         title="${getIslandName(island.id)} (${island.id}) — ${sizeName} island${capText}"
+         title="${getIslandName(island.id)} (${island.id}) - ${sizeName} island${capText}"
          style="left: 50%; transform: translateX(-50%); top: ${px(0.025)};
                 font-size: ${px(0.125)};
                 padding: ${px(0.008)} ${px(0.055)}; border-radius: ${px(0.05)};">
@@ -1732,7 +1732,7 @@ function renderIslandInfoHtml(gameState, island, sizePx) {
     // lantern art has a blank medallion, so the number sits inside it.
     html += `
       <div class="ff-island-spec" style="height: ${px(chip)}; border-radius: ${px(0.045)};"
-           title="Festival scoring — ${spec.vpPerPiece} VP for each piece you have on this island">
+           title="Festival scoring - ${spec.vpPerPiece} VP for each piece you have on this island">
         <img src="images/icons/vp.png" alt="" />
         <span class="ff-island-spec-value" style="font-size: ${px(0.115)}; top: 40%;">${spec.vpPerPiece}</span>
       </div>
@@ -1783,7 +1783,7 @@ function renderIslandInfoHtml(gameState, island, sizePx) {
       ? 'ff-island-height--sealed'
       : (tallEnough ? 'ff-island-height--met' : '');
     const heightNote = sorinCapped
-      ? 'sealed with a Sōrin — this island has already had its festival'
+      ? 'sealed with a Sōrin - this island has already had its festival'
       : (spec
         ? (tallEnough
           ? `tall enough for a festival here (needs ${spec.minFestivalHeight})`
@@ -1803,7 +1803,7 @@ function renderIslandInfoHtml(gameState, island, sizePx) {
       <div class="ff-island-pagoda" style="
         left: ${px(0.02)}; bottom: ${px(0.05)}; width: ${px(0.20)};
         --floor-outline: ${outlinePx}px;
-      " title="Pagoda: ${floors.length} floor${floors.length === 1 ? '' : 's'} (${owners}) — ${heightNote}">
+      " title="Pagoda: ${floors.length} floor${floors.length === 1 ? '' : 's'} (${owners}) - ${heightNote}">
     `;
 
     if (sorinCapped) {
@@ -1818,7 +1818,7 @@ function renderIslandInfoHtml(gameState, island, sizePx) {
       const isGroundFloor = index === 0;
       html += `
         <span class="ff-island-pagoda-floor"
-              title="Floor ${index + 1} — ${player.name}"
+              title="Floor ${index + 1} - ${player.name}"
               style="
                 width: ${px(0.135)};
                 height: ${px(0.18)};
@@ -1895,10 +1895,10 @@ function renderIslandInfoHtml(gameState, island, sizePx) {
     // rather than explaining it away as the old pagoda reward did.
     const occupancyNote = cap
       ? (over
-        ? `${workerArray.length} workers on an island with only ${cap} spaces — `
+        ? `${workerArray.length} workers on an island with only ${cap} spaces - `
           + 'this should not be possible; please report it'
         : `${workerArray.length} of ${cap} worker spaces used (all players)`)
-      : `${workerArray.length} workers — start islands have no limit`;
+      : `${workerArray.length} workers - start islands have no limit`;
     html += `
       <div class="ff-island-occupancy ${full ? 'ff-island-occupancy--full' : ''}"
            style="font-size: ${px(0.095)}; padding: 0 ${px(0.03)}; border-radius: ${px(0.05)};"
@@ -2232,7 +2232,7 @@ function renderBoardSimple(gameState, svgContainer) {
       } else if (blocked) {
         const label = blocked.reason === 'full'
           ? `FULL (${blocked.cap})`
-          : `${describeToll(blocked.cost).toUpperCase()} — CAN'T AFFORD`;
+          : `${describeToll(blocked.cost).toUpperCase()} - CAN'T AFFORD`;
         html += `<div class="ff-move-badge ff-move-badge--blocked" data-blocked="${blocked.reason}">${label}</div>`;
       }
 
@@ -2304,7 +2304,7 @@ function renderBoardSimple(gameState, svgContainer) {
                data-location-index="${startingLocations.indexOf(loc)}"
                data-affordable="${route.affordable ? '1' : '0'}"
                title="${route.affordable
-                 ? `Build a bridge to ${getIslandName(route.destination)} — ${priceLabel} and ${route.cost} bridge token${route.cost === 1 ? '' : 's'}`
+                 ? `Build a bridge to ${getIslandName(route.destination)} - ${priceLabel} and ${route.cost} bridge token${route.cost === 1 ? '' : 's'}`
                  : route.reason}"
                style="
                  position: absolute;
@@ -2708,16 +2708,16 @@ function describeStartingLocation(gameState, sourceIslandId, startingLocation,
   let reason = null;
   if (!hasWorker) {
     reason = `You have no worker on ${getIslandName(sourceIslandId)} or `
-      + `${getIslandName(destination)} — a bridge must start or end where you stand.`;
+      + `${getIslandName(destination)} - a bridge must start or end where you stand.`;
   } else if (!withinBridgeLimit) {
     reason = `${getIslandName(sourceIslandId)} and ${getIslandName(destination)} already carry `
       + `the maximum of ${MAX_BRIDGES_PER_CONNECTION} bridges between them.`;
   } else if (currentPlayer.bridgeTokensRemaining < cost) {
-    reason = `${getIslandName(destination)} is ${cost} water space${cost === 1 ? '' : 's'} away — `
+    reason = `${getIslandName(destination)} is ${cost} water space${cost === 1 ? '' : 's'} away - `
       + `that needs ${cost} bridge token${cost === 1 ? '' : 's'} and you have `
       + `${currentPlayer.bridgeTokensRemaining}.`;
   } else if (currentPlayer.coins < cost) {
-    reason = `${getIslandName(destination)} is ${cost} water space${cost === 1 ? '' : 's'} away — `
+    reason = `${getIslandName(destination)} is ${cost} water space${cost === 1 ? '' : 's'} away - `
       + `that costs ${cost} coin${cost === 1 ? '' : 's'} and you have ${currentPlayer.coins}.`;
   }
 
@@ -2754,7 +2754,7 @@ export function getBridgeIslandReason(gameState, islandId, playerId) {
   if (routes.some(route => route.affordable)) return null;
 
   if (routes.length === 0) {
-    return `No bridge can run from ${name} — every straight route to a neighbour is `
+    return `No bridge can run from ${name} - every straight route to a neighbour is `
       + 'already occupied by a bridge.';
   }
 
@@ -2785,23 +2785,23 @@ export function getBridgeBlockReason(gameState, playerId) {
   }
 
   if (routes.length === 0) {
-    return 'No bridge can be built — every straight route between neighbouring islands is '
+    return 'No bridge can be built - every straight route between neighbouring islands is '
       + 'already occupied';
   }
 
   const reachable = routes.filter(route => route.hasWorker && route.withinBridgeLimit);
   if (reachable.length === 0) {
-    return 'No bridge can start or end where you have a worker — move a worker first';
+    return 'No bridge can start or end where you have a worker - move a worker first';
   }
 
   // Only price is left, and the number is the whole answer, so quote the
   // cheapest bridge on the board rather than a vague "you cannot build".
   const cheapest = reachable.reduce((best, route) => (route.cost < best.cost ? route : best));
   if (player.bridgeTokensRemaining < cheapest.cost) {
-    return `Not enough bridge tokens — the cheapest bridge you could build needs `
+    return `Not enough bridge tokens - the cheapest bridge you could build needs `
       + `${cheapest.cost} and you have ${player.bridgeTokensRemaining}`;
   }
-  return `Not enough coins — the cheapest bridge you could build costs ${cheapest.cost} `
+  return `Not enough coins - the cheapest bridge you could build costs ${cheapest.cost} `
     + `coin${cheapest.cost === 1 ? '' : 's'} and you have ${player.coins}`;
 }
 
@@ -2818,9 +2818,9 @@ function describeSeat(player) {
     return { kind: 'human', label: 'Human', title: 'Played by a person' };
   }
   if (player.aiDifficulty === 'easy' || player.aiDifficulty === 'spectator') {
-    return { kind: 'easy', label: 'Easy Bot', title: 'AI opponent — plays random legal moves' };
+    return { kind: 'easy', label: 'Easy Bot', title: 'AI opponent - plays random legal moves' };
   }
-  return { kind: 'hard', label: 'Hard Bot', title: 'AI opponent — weighs each move before playing' };
+  return { kind: 'hard', label: 'Hard Bot', title: 'AI opponent - weighs each move before playing' };
 }
 
 function renderLeftPanel(gameState, container) {
@@ -2851,7 +2851,7 @@ function renderLeftPanel(gameState, container) {
       { key: 'fish',    label: 'Fish',    icon: 'fish', value: player.fish,
         note: fishOwnedByPlayer(player) < LUCKY_FISH_COSTS.length
           ? `of ${fishOwnedByPlayer(player)}` : '',
-        title: `Lucky Fish tokens in supply — this player owns ${fishOwnedByPlayer(player)}` },
+        title: `Lucky Fish tokens in supply - this player owns ${fishOwnedByPlayer(player)}` },
     ];
 
     const statCells = stats.map(stat => `
@@ -2954,6 +2954,12 @@ function renderRightPanel(gameState, container, onPlayerAction) {
  * shape, the way the bar does on a goal card — how much of the game is spent,
  * without a second number to read.
  *
+ * It counts FESTIVALS, not seals. `sorinSupply` is what the engine calls it and
+ * §3.13 is where the number comes from, but one seal is spent per festival and
+ * nothing else in the interface ever says the word "Sorin" (Dean, 1 August
+ * 2026) — so the only place a player meets the supply should name the thing
+ * they actually do.
+ *
  * The other two triggers (§R5) get one muted line rather than cards of their
  * own: both are already legible elsewhere — pagoda floors in the player panel,
  * goal cards in the section directly below — but a box called END GAME TRIGGER
@@ -2971,10 +2977,10 @@ function renderEndGameTrigger(gameState) {
          src="images/icons/sorin.png" alt="" />
   `).join('');
 
-  // Down to the last seal: the count goes to warning colour and the card takes
-  // a red rule. The section stays jade — the box is a fixture the player has
-  // learned the position of, and recolouring the whole thing at the moment it
-  // matters most is the wrong time to make them re-find it.
+  // Down to the last festival: the count goes to warning colour and the card
+  // takes a red rule. The section stays jade — the box is a fixture the player
+  // has learned the position of, and recolouring the whole thing at the moment
+  // it matters most is the wrong time to make them re-find it.
   const urgent = left <= 1;
 
   return `
@@ -2987,15 +2993,15 @@ function renderEndGameTrigger(gameState) {
       <div class="ff-goal-stack ff-endgame-card ${urgent ? 'ff-endgame-card--urgent' : ''}">
         <div class="ff-endgame-readout">
           <span class="ff-endgame-count">${left}</span>
-          <span class="ff-endgame-unit">Sorin seal${left === 1 ? '' : 's'} left</span>
+          <span class="ff-endgame-unit">Festival${left === 1 ? '' : 's'} left</span>
           ${gameState.endGameTriggered
             ? '<span class="ff-goal-badge ff-goal-badge--urgent">LAST TURN</span>'
             : ''}
         </div>
-        <div class="ff-sorin-pips" title="${left} of ${total} Sorin seals left">${pips}</div>
+        <div class="ff-sorin-pips" title="${left} of ${total} Festivals left">${pips}</div>
         <div class="ff-endgame-note">
-          At zero the game ends after that turn — as does a last pagoda floor
-          or goal card.
+          At zero the game ends after that turn - as does a last pagoda floor
+          or last goal card.
         </div>
       </div>
     </section>
@@ -3034,7 +3040,7 @@ function renderGoalZone(gameState) {
         <span class="ff-goal-section-title">Public Goals</span>
         <span class="ff-goal-section-tag">shared</span>
       </h3>
-      <div class="ff-goal-zone-note">Anyone may claim these — progress shown for ${player.name}</div>
+      <div class="ff-goal-zone-note">Anyone may claim these - progress shown for ${player.name}</div>
   `;
 
   gameState.publicGoalStacks.forEach((stack, index) => {
@@ -3060,8 +3066,8 @@ function renderGoalZone(gameState) {
       claimable ? 'ff-goal-stack--claimable' : '',
     ].join(' ');
     const title = summary.met
-      ? (claimMode ? 'Click to claim this goal' : `Ready to claim — ${summary.text}`)
-      : `Not met — ${summary.text}`;
+      ? (claimMode ? 'Click to claim this goal' : `Ready to claim - ${summary.text}`)
+      : `Not met - ${summary.text}`;
 
     html += `
       <div class="${classes}" data-stack-index="${index}" title="${title}">
@@ -3157,7 +3163,7 @@ export function showFestivalScoreModal(result, onDismiss) {
   // glance instead of parsed out of prose.
   const pieceCell = (count) => count
     ? `<span class="ff-fest-calc">${count} × ${vp}</span><strong>${count * vp}</strong>`
-    : '<span class="ff-fest-none">—</span>';
+    : '<span class="ff-fest-none">-</span>';
 
   const rows = result.players
     .slice()
@@ -3176,7 +3182,7 @@ export function showFestivalScoreModal(result, onDismiss) {
           <td class="ff-fest-num">${pieceCell(row.workers)}</td>
           <td class="ff-fest-num">${isCaller && row.fireflyVP
             ? `<strong>${row.fireflyVP}</strong>`
-            : '<span class="ff-fest-none">—</span>'}</td>
+            : '<span class="ff-fest-none">-</span>'}</td>
           <td class="ff-fest-num ff-fest-total"><strong>${row.totalVP > 0 ? '+' : ''}${row.totalVP}</strong></td>
         </tr>
       `;
@@ -3320,7 +3326,7 @@ export function renderEndScreen(container, gameState, onRestart) {
   };
 
   const winnerLine = shared
-    ? `🎉 <strong>Shared victory</strong> — `
+    ? `🎉 <strong>Shared victory</strong> - `
       + `${winners.map(w => `${w.name} ${seatBadge(w)}`).join(' &amp; ')} `
       + `tie on <strong>${top.score}</strong> VP and <strong>${top.coins || 0}</strong> coins! 🎉`
     : `🎉 <strong>${top.name}</strong> ${seatBadge(top)} wins with `
