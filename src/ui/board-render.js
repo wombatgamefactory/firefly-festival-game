@@ -14,8 +14,10 @@ import {
   MAX_BRIDGES_PER_CONNECTION,
   RULEBOOK_URL,
   SORIN_BY_PLAYER_COUNT,
+  FESTIVAL,
+  festivalSorinBonus,
 } from '../engine/rules.js';
-import { prosperityPayout } from '../engine/game.js';
+import { prosperityPayout, getFinalRankings, getWinners } from '../engine/game.js';
 import {
   getMove3BlockReason,
   getIslandWorkerCap,
@@ -508,21 +510,23 @@ export function getActionUnavailableReason(gameState, actionId) {
   // shipped with a button that stayed live after the main action was spent.
   const MAIN_ACTION_IDS = Object.values(MAIN_ACTIONS);
   // The side-action ids are the UI's own (the engine has one 'goal' action where
-  // the menu has two buttons), so this list stays local.
-  const SIDE_ACTIONS = ['privateGoal', 'publicGoal', 'fish'];
+  // the menu has two buttons), so this list stays local. BAL-29 added
+  // 'prosperity' — it spends the same one side action as the rest.
+  const SIDE_ACTIONS = ['privateGoal', 'publicGoal', 'fish', 'prosperity'];
 
   if (!currentPlayer.isHuman) {
     return `Waiting for ${currentPlayer.name} (AI) to finish their turn`;
   }
 
   // An extra main action granted by a Lucky Fish is allowed even once the
-  // turn's own main action has been spent. Prosperity is the exception: §7.4
-  // lets a fish buy a Bridge, Pagoda, Festival or Move 3 and nothing else, and
-  // paying 3 coins for a fish to gain 3 coins would be a pointless loop — so
-  // prosperity() ignores the entitlement and throws, and the button must agree.
-  const entitlement = actionId === MAIN_ACTIONS.PROSPERITY
-    ? null
-    : pendingEntitlementFor(turnState, actionId);
+  // turn's own main action has been spent.
+  //
+  // BAL-29 removed the Prosperity special case that used to sit here. Prosperity
+  // is no longer a main action at all — it is a SIDE action, listed in
+  // SIDE_ACTIONS just below, so the side-action gate handles it and the
+  // main-action gate cannot reach it. A fish buys a Bridge, Pagoda, Festival or
+  // Move 3 (§7.4) and Prosperity is simply not on that menu any more.
+  const entitlement = pendingEntitlementFor(turnState, actionId);
 
   if (MAIN_ACTION_IDS.includes(actionId) && mainActionDone && !entitlement) {
     return 'Main action already taken this turn';
@@ -533,6 +537,20 @@ export function getActionUnavailableReason(gameState, actionId) {
   }
 
   switch (actionId) {
+    // BAL-29: a bonus action, gated on fish in hand and nothing else. It stays
+    // live after both slots are spent — that is the rule, not a bug, and it is
+    // the mirror image of the BAL-19 defect this function was written for
+    // (a Prosperity button that stayed lit when it should have died).
+    // BAL-29. The side-action gate above has already refused this if the slot is
+    // spent, so all that is left is the fish.
+    case 'prosperity': {
+      if ((currentPlayer.fish || 0) < PROSPERITY.fishCost) {
+        return PROSPERITY.fishCost === 1
+          ? 'No Lucky Fish in hand (Prosperity costs a fish)'
+          : `Prosperity costs ${PROSPERITY.fishCost} Lucky Fish`;
+      }
+      return null;
+    }
     case 'bridge': {
       if (!(currentPlayer.bridgeTokensRemaining > 0)) {
         return 'No bridge tokens remaining';
@@ -653,8 +671,6 @@ function renderActionMenu(gameState, container, onPlayerAction) {
           desc: '3 movements · a chain of your own bridges is 1 move · 1 coin per rival bridge' },
         { id: 'festival', label: 'Festival', image: 'images/action_festival.png',
           desc: 'Score the island · needs the pagoda height, bridges and a worker of yours' },
-        { id: 'prosperity', label: 'Prosperity', image: 'images/action_prosperity.png',
-          desc: `Take ${prosperityPayout(gameState, gameState.currentPlayerIndex)} coins` },
       ],
     },
     {
@@ -667,8 +683,15 @@ function renderActionMenu(gameState, container, onPlayerAction) {
           desc: 'Reveal one you have met for its VP · 1 goal a turn' },
         { id: 'publicGoal', label: 'Public Goal', image: 'images/action_complete_goal_public.png',
           desc: 'Claim the top card of a stack you have met · reveals a harder one · 1 goal a turn' },
+        // BAL-29: the two fish buttons are deliberately adjacent and worded as a
+        // pair, because they are one decision — which of the two areas this fish
+        // goes to. The Palace charges and buys an action; Prosperity pays.
         { id: 'fish', label: 'Lucky Fish', image: 'images/action_lucky_fish.png',
-          desc: `Spend a fish and ${LUCKY_FISH_COSTS.join(' / ')} coins for an extra main action` },
+          desc: `To the Palace · pay ${LUCKY_FISH_COSTS.join(' / ')} coins · take an extra main action` },
+        { id: 'prosperity', label: 'Prosperity', image: 'images/action_prosperity.png',
+          desc: 'To the Prosperity area · pay nothing · take '
+            + `${prosperityPayout(gameState, gameState.currentPlayerIndex)} coins · `
+            + 'fish return at a festival' },
       ],
     },
   ];
@@ -3022,6 +3045,82 @@ function renderEndGameTrigger(gameState) {
   // it matters most is the wrong time to make them re-find it.
   const urgent = left <= 1;
 
+  // --- The Sōrin Bonus ladder (Dean, 7 August 2026) -------------------------
+  //
+  // It belongs in THIS box and not one of its own. The ladder and the supply are
+  // the same clock read two ways — every festival spends a seal and steps the
+  // ladder — so the two numbers a player needs in order to decide "call it now or
+  // build one more floor?" are how much game is left and what waiting costs. Split
+  // across two panels they would have to be assembled by eye every turn.
+  //
+  // Rungs shown are capped at the ladder's own length: past it every festival
+  // pays 0, and at six players printing seven identical zeroes to match the
+  // fifteen seals would say nothing the single trailing 0 does not.
+  const ladder = FESTIVAL.sorinBonusLadder;
+  const held = gameState.festivalsHeld || 0;
+  const nextBonus = festivalSorinBonus(held);
+  const rungsToShow = Math.min(ladder.length, Math.max(total, held + 1));
+
+  // Spent rungs stay in place and greyed, exactly as the seals above them do —
+  // the row is a track being walked down, and it has to read as one. The rung
+  // about to be taken is the one the eye should land on, so it is the only one
+  // that carries colour.
+  const rungs = ladder.slice(0, rungsToShow).map((vp, i) => {
+    const state = i < held ? ' ff-fest-rung--spent' : (i === held ? ' ff-fest-rung--next' : '');
+    return `<span class="ff-fest-rung${state}">${vp}</span>`;
+  }).join('');
+
+  // "Nothing left to win" is a different sentence from "+3 VP", and the player
+  // who has run off the end of the ladder needs to be told plainly rather than
+  // left to read a 0 as a rendering fault.
+  const bonusReadout = nextBonus > 0
+    ? `<strong class="ff-fest-bonus-vp">+${nextBonus} VP</strong>`
+    : '<strong class="ff-fest-bonus-vp ff-fest-bonus-vp--none">none left</strong>';
+
+  const bonusBlock = `
+    <div class="ff-fest-bonus">
+      <div class="ff-fest-bonus-head">
+        <span class="ff-fest-bonus-label">Next festival</span>
+        ${bonusReadout}
+      </div>
+      <div class="ff-fest-rungs" title="Sōrin Bonus to whoever calls each festival: ${ladder.join(' · ')}${
+        rungsToShow < ladder.length ? '' : ' (0 from then on)'
+      }">${rungs}</div>
+      <div class="ff-fest-bonus-note">
+        Bonus goes to the person who calls the festival${held === 0
+          ? ''
+          : ` - ${held} festival${held === 1 ? '' : 's'} held so far`}.
+      </div>
+    </div>
+  `;
+
+  // --- The final round (BAL-27) --------------------------------------------
+  //
+  // The old badge said LAST TURN, which was the whole truth when the trigger
+  // ended the game on the spot. It no longer is: the round is played out, so the
+  // number a player needs is how many turns are still coming — theirs included.
+  // A countdown is also the only thing that distinguishes "you have one more
+  // turn to spend" from "you are watching the last two opponents play", and
+  // those call for completely different decisions.
+  const owed = gameState.finalTurnsRemaining ?? 0;
+  const finalRoundBadge = gameState.endGameTriggered
+    ? `<span class="ff-goal-badge ff-goal-badge--urgent">${
+        owed <= 1 ? 'LAST TURN' : `FINAL ROUND · ${owed} TURNS`
+      }</span>`
+    : '';
+
+  // Seals borrowed from the reserve. Only ever non-zero during the final round,
+  // and shown because "0 Festivals Remaining" beside a festival that just happened
+  // reads as a fault unless the borrowing is on screen.
+  const reserve = gameState.sorinFromReserve || 0;
+  const reserveNote = reserve > 0
+    ? `<div class="ff-endgame-note">
+         ${reserve} further festival${reserve === 1 ? '' : 's'} held on
+         seal${reserve === 1 ? '' : 's'} from the reserve - the supply is the
+         clock, it never refuses a festival.
+       </div>`
+    : '';
+
   return `
     <section class="ff-goal-section ff-goal-section--endgame">
       <h3 class="ff-goal-section-head">
@@ -3032,16 +3131,15 @@ function renderEndGameTrigger(gameState) {
       <div class="ff-goal-stack ff-endgame-card ${urgent ? 'ff-endgame-card--urgent' : ''}">
         <div class="ff-endgame-readout">
           <span class="ff-endgame-count">${left}</span>
-          <span class="ff-endgame-unit">Festival${left === 1 ? '' : 's'} left</span>
-          ${gameState.endGameTriggered
-            ? '<span class="ff-goal-badge ff-goal-badge--urgent">LAST TURN</span>'
-            : ''}
+          <span class="ff-endgame-unit">Festival${left === 1 ? '' : 's'} Remaining</span>
+          ${finalRoundBadge}
         </div>
-        <div class="ff-sorin-pips" title="${left} of ${total} Festivals left">${pips}</div>
+        <div class="ff-sorin-pips" title="${left} of ${total} Festivals Remaining">${pips}</div>
+        ${bonusBlock}
         <div class="ff-endgame-note">
-          At zero the game ends after that turn - as does a last pagoda floor
-          or last goal card.
+          The game end is triggered when the last festival is called.
         </div>
+        ${reserveNote}
       </div>
     </section>
   `;
@@ -3175,6 +3273,14 @@ function renderGoalZone(gameState) {
   return html;
 }
 
+/** 1 -> "1st", 2 -> "2nd", 11 -> "11th". Only ever used on small counts. */
+function ordinal(n) {
+  const rest = n % 100;
+  if (rest >= 11 && rest <= 13) return `${n}th`;
+  const suffix = { 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th';
+  return `${n}${suffix}`;
+}
+
 /**
  * The festival scoring breakdown (§6).
  *
@@ -3195,6 +3301,12 @@ export function showFestivalScoreModal(result, onDismiss) {
 
   const { firefly } = result;
   const vp = result.vpPerPiece;
+
+  // Older breakdowns (a bug report captured before 7 August 2026, a replay) have
+  // no Sōrin Bonus at all. Default it rather than let the modal throw - a scoring
+  // explanation that fails to open is worse than one missing a line.
+  const bonus = result.sorinBonus
+    || { vp: 0, festivalNumber: null, next: 0, ladder: [] };
 
   // Each piece type gets its own column: the count, the sum that produced its
   // points, and the points. Three separate columns rather than one "pieces"
@@ -3221,6 +3333,9 @@ export function showFestivalScoreModal(result, onDismiss) {
           <td class="ff-fest-num">${pieceCell(row.workers)}</td>
           <td class="ff-fest-num">${isCaller && row.fireflyVP
             ? `<strong>${row.fireflyVP}</strong>`
+            : '<span class="ff-fest-none">-</span>'}</td>
+          <td class="ff-fest-num">${isCaller && row.sorinBonus
+            ? `<strong>${row.sorinBonus}</strong>`
             : '<span class="ff-fest-none">-</span>'}</td>
           <td class="ff-fest-num ff-fest-total"><strong>${row.totalVP > 0 ? '+' : ''}${row.totalVP}</strong></td>
         </tr>
@@ -3261,6 +3376,9 @@ export function showFestivalScoreModal(result, onDismiss) {
             <th class="ff-fest-col">
               <img src="images/icons/vp.png" alt="" /><span>Firefly</span>
             </th>
+            <th class="ff-fest-col">
+              <img src="images/icons/sorin.png" alt="" /><span>Sōrin</span>
+            </th>
             <th class="ff-fest-col"><span>VP gained</span></th>
           </tr>
         </thead>
@@ -3276,6 +3394,15 @@ export function showFestivalScoreModal(result, onDismiss) {
           = ${firefly.onIsland + firefly.onNeighbours} × ${firefly.perWorker}
           = <strong>${firefly.vp} VP</strong>
         </div>
+        ${bonus.festivalNumber ? `
+        <div>
+          <strong>Sōrin bonus</strong> (caller only):
+          the ${ordinal(bonus.festivalNumber)} festival of the game
+          ${bonus.vp > 0
+            ? `pays <strong>${bonus.vp} VP</strong>`
+            : 'is past the end of the ladder, so it pays <strong>no bonus</strong>'}
+          · the next one is worth ${bonus.next > 0 ? `<strong>${bonus.next} VP</strong>` : '<strong>nothing</strong>'}
+        </div>` : ''}
         <div>
           <strong>Sorin</strong>: ${getIslandName(result.islandId)} is sealed and can never host another festival
           or take another pagoda floor · ${result.sorinRemaining} left in the supply
@@ -3333,22 +3460,22 @@ function attachGoalStackHandlers(container, onPlayerAction) {
  *
  * The per-player breakdown reads `player.endGame`, which
  * `applyEndGameBonuses()` fills in:
- *   { chainLength, chainBonus, longestChainBonus }
+ *   { chainLength, chainBonus }
  * It is rendered defensively — if the engine has not populated it (an
  * abandoned game, an old save) the line simply omits the detail rather than
- * printing `undefined`. BAL-13 removed the fourth field, an end-game VP penalty,
- * with the §7.3 side action that charged it, so this table is one row shorter.
+ * printing `undefined`. BAL-13 removed an end-game VP penalty with the §7.3 side
+ * action that charged it, and BAL-30 removed `longestChainBonus`, the +15 for
+ * the largest group of all — so end-game island scoring is now a single line.
  */
 export function renderEndScreen(container, gameState, onRestart) {
-  const scores = gameState.players.map(p => ({ ...p })).sort((a, b) => {
-    if (b.score !== a.score) return b.score - a.score;   // 1. most points
-    return (b.coins || 0) - (a.coins || 0);              // 2. tie-break: most coins
-  });
-
-  // Everyone level with the leader on BOTH score and coins shares the victory
+  // Ranking and "who won" both come from the ENGINE now. This screen used to
+  // re-implement the score-then-coins sort by hand, which is one copy of a rule
+  // too many: the simulation harnesses had drifted from it in both directions
+  // (see getWinners() in game.js). Copies are taken so nothing a renderer does
+  // can reach a live player object.
+  const scores = getFinalRankings(gameState).map(p => ({ ...p }));
+  const winners = getWinners(gameState).map(p => ({ ...p }));
   const top = scores[0];
-  const winners = scores.filter(p =>
-    p.score === top.score && (p.coins || 0) === (top.coins || 0));
   const shared = winners.length > 1;
 
   // WHO was driving each seat, on the headline and on every score line.
@@ -3380,9 +3507,6 @@ export function renderEndScreen(container, gameState, onRestart) {
     if (typeof eg.chainLength === 'number') {
       detail.push(`Largest island group: <strong>${eg.chainLength}</strong> island${eg.chainLength === 1 ? '' : 's'}`
         + ` (+${eg.chainBonus || 0} VP)`);
-    }
-    if (eg.longestChainBonus) {
-      detail.push(`<span class="ff-end-detail--bonus">Largest group of all: +${eg.longestChainBonus} VP</span>`);
     }
     detail.push(`${p.coins || 0} coins`);
 

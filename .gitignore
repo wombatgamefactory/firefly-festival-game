@@ -152,6 +152,17 @@ server.log
 # screenshots, one-off probe scripts). Local working files only.
 tests/tmp/
 
+# Design-analysis harness — the shared driver, the stats/driver conformance
+# checks, the noise-floor sweep and the switch audit. Internal measurement
+# tooling, not part of the playable game. Local working files only.
+#
+# NOTE: src/engine/statsCollector.js is deliberately NOT excluded. game.js and
+# scoring.js import it at module load, so hiding it would stop the published
+# game loading at all. It is inert without a collector — the browser never
+# passes one — and it carries no design findings, only the plumbing that reports
+# them.
+tests/sim/
+
 # In-game bug reports captured by the 🐞 button - local diagnostics only.
 bug-reports/
 

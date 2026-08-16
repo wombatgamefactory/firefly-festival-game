@@ -61,8 +61,9 @@ function flesh(gameState, action, playerId) {
     case 'completePrivateGoal':
       return { ...action };
 
-    // BAL-19: Prosperity (§5.5) carries no parameters at all — it is the main
-    // action and the engine adds the coins itself.
+    // BAL-29: Prosperity (§5.5) carries no parameters at all — the engine takes
+    // the fish and adds the coins itself. It is a SIDE action, so it retires the
+    // same slot as a goal claim and happens at most once a turn.
     case 'prosperity':
       return { ...action };
 

@@ -39,6 +39,7 @@ import {
 import {
   ISLAND_SIZES,
   MAIN_ACTIONS,
+  PROSPERITY,
   LUCKY_FISH_COSTS,
   MAX_BRIDGES_PER_CONNECTION,
 } from '../engine/rules.js';
@@ -74,13 +75,12 @@ const MAX_DEPTH = 5;
 const MAX_ARRAY = 50;
 const MAX_STRING = 2000;
 
-/** The nine buttons in the action column, in the order they are drawn. */
+/** The four MAIN-action buttons, in the order they are drawn. */
 const MAIN_ACTION_IDS = [
   MAIN_ACTIONS.BUILD_BRIDGE,
   MAIN_ACTIONS.BUILD_PAGODA,
   MAIN_ACTIONS.MOVE_3,
   MAIN_ACTIONS.HOLD_FESTIVAL,
-  MAIN_ACTIONS.PROSPERITY,
 ];
 
 /**
@@ -90,7 +90,9 @@ const MAIN_ACTION_IDS = [
  * BUTTONS the player is complaining about, so the button ids are what
  * getActionUnavailableReason() is keyed on and what is listed here.
  */
-const SIDE_ACTION_IDS = ['privateGoal', 'publicGoal', 'fish'];
+// BAL-29 added 'prosperity' — the Lucky Fish's second destination, spending the
+// same one side action as the rest.
+const SIDE_ACTION_IDS = ['privateGoal', 'publicGoal', 'fish', 'prosperity'];
 
 const ACTION_BUTTON_IDS = [...MAIN_ACTION_IDS, ...SIDE_ACTION_IDS];
 
@@ -424,7 +426,17 @@ function captureGame(state) {
     gameOver: !!state.gameOver,
     gameOverReason: state.gameOverReason ?? null,
     endGameTriggered: !!state.endGameTriggered,
+    // BAL-27: table turns still owed in the final round. "The game ended too
+    // early / too late" is now a question about this number, and it is not
+    // reconstructable from turnCount alone.
+    finalTurnsRemaining: state.finalTurnsRemaining ?? null,
     sorinSupply: state.sorinSupply,
+    // BAL-27: seals taken from the unlimited reserve after the supply emptied.
+    sorinFromReserve: state.sorinFromReserve ?? 0,
+    // Position on the Sōrin Bonus ladder. Not derivable from sorinSupply once
+    // the supply bottoms out, so it has to be captured in its own right for a
+    // "why did my festival only pay N?" report to be answerable.
+    festivalsHeld: state.festivalsHeld ?? 0,
     // How many fish each player owns (BAL-17: always 3 now, but private goals #26
     // and #28 are written against it).
     fishOwned: (state.players || []).map(p => (p ? (p.fishMax ?? null) : null)),
@@ -521,9 +533,15 @@ function captureResources(state, playerId) {
     // How many private goals are in hand — half the answer to "why can I not
     // claim one?", the other half being whether any of them are met.
     privateGoalsInHand: (player.privateGoals || []).length,
-    // BAL-19 (§5.5): Prosperity is the main action, so this is the whole gate on
-    // it. It is never unavailable for any other reason, which is the point of it.
-    prosperityAvailable: !(state.turnState || {}).mainActionDone,
+    // BAL-29 (§5.5): Prosperity is a SIDE action taken by placing a fish, so
+    // both the slot and the fish gate it. Reported alongside the counts, because
+    // "why was Prosperity greyed out?" now has two possible answers.
+    prosperityAvailable: !(state.turnState || {}).sideActionDone
+      && (player.fish || 0) >= PROSPERITY.fishCost,
+    fishInHand: player.fish || 0,
+    // BAL-29: fish on the Prosperity area, which are NOT in the Palace and do
+    // not move the price track below.
+    fishOnProsperity: player.fishProsperity || 0,
     // R1: the Lucky Fish track is PER PLAYER — 3 / 4 / 5 indexed by this
     // player's own fishPlaced. null once all of their fish are in the
     // Palace, which is a different thing from "cannot afford one".

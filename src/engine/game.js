@@ -4,6 +4,7 @@
  */
 
 import { BOARD_12, BOARD_18, getIsland, getWaterBonus, getStarterIslands, chooseStarterIslands, createIslandTileDeck, assignIslandTiles } from './boards.js';
+import { attachStats, emit, EV, getStats } from './statsCollector.js';
 import {
   PLAYER_COLORS,
   STARTING_RESOURCES,
@@ -17,6 +18,7 @@ import {
   PROSPERITY,
   MAX_BRIDGES_PER_CONNECTION,
   FESTIVAL,
+  festivalSorinBonus,
   createPublicGoalStacks,
   dealPrivateGoals,
 } from './rules.js';
@@ -193,6 +195,37 @@ export function createGame(playerConfigs, boardConfig = null, options = {}) {
   // `PG` water-bonus tiles (see collectWaterBonus)
   const { playerGoals, remaining: remainingPrivateGoals } = dealPrivateGoals(playerCount);
 
+  // --- Seat compensation (BAL-9 + BAL-28) ----------------------------------
+  //
+  // Turn order is compensated with EXACTLY ONE currency, chosen by board side,
+  // and the two are never combined:
+  //
+  //   1 starter island  (12-island board, 2-3 players) -> WORKER progression
+  //                     (BAL-9): 3 / 4 / 5 by seat, flat coins.
+  //   2 starter islands (18-island board, 4-6 players) -> COIN ladder (BAL-28):
+  //                     +2 coins per seat, flat 4 workers.
+  //
+  // Measured 7 Aug 2026, 3,000 jittered games per arm. The reason it is one or
+  // the other rather than a single rule is that the two boards need different
+  // DOSES, and a worker is too coarse a unit to express the dose the big board
+  // wants. On the 18-island side the compensation needed is worth about two
+  // coins per seat; the nearest whole worker overshoots it. Forcing the worker
+  // progression on there gives 17/21/29/32 at four players — a mirror image of
+  // the 33/28/21/18 it was meant to correct. Stacking coins on top of the small
+  // board's worker ladder overshoots the same way (3p: 29/34/37).
+  //
+  // See BAL-28 in balance-changes.md for the full table.
+  const starterIslands = getStarterIslands(boardConfig);
+  const useWorkerProgression =
+    starterIslands.length === 1 || STARTING_RESOURCES.forceSeatProgression;
+  // `forceSeatCoins` is the probe escape hatch — without it `--probe-coinstep`
+  // would silently do nothing on the 12-island board and the measurement would
+  // be wrong rather than merely noisy.
+  const coinsPerSeatStep =
+    (!useWorkerProgression || STARTING_RESOURCES.forceSeatCoins)
+      ? STARTING_RESOURCES.coinsPerSeatStep
+      : 0;
+
   // Initialize players
   const players = playerConfigs.map((config, idx) => ({
     id: idx,
@@ -200,10 +233,10 @@ export function createGame(playerConfigs, boardConfig = null, options = {}) {
     isHuman: config.isHuman,
     color: config.color || PLAYER_COLORS[idx],
     aiDifficulty: config.aiDifficulty || 'easy',
-    // BAL-1: turn-order compensation — seat 0 gets the base purse, each later
-    // seat one coin more. `idx` IS the seat: playerConfigs arrives in turn order
-    // and the starting player is index 0.
-    coins: STARTING_RESOURCES.coins + idx * STARTING_RESOURCES.coinsPerSeatStep,
+    // BAL-28: seat 0 gets the base purse, each later seat `coinsPerSeatStep`
+    // more. `idx` IS the seat: playerConfigs arrives in turn order and the
+    // starting player is index 0. Zero on the board that pays in workers.
+    coins: STARTING_RESOURCES.coins + idx * coinsPerSeatStep,
     fish: STARTING_RESOURCES.fish,
     /**
      * How many fish this player OWNS. A festival refills to this, not to
@@ -223,7 +256,24 @@ export function createGame(playerConfigs, boardConfig = null, options = {}) {
     // R1: the Lucky Fish price track is PER PLAYER. This counts how many of this
     // player's own fish are currently in the Palace, and indexes
     // LUCKY_FISH_COSTS (3/5/7). Reset to 0 for everyone present at a festival.
+    //
+    // BAL-29: PALACE FISH ONLY. Fish on the Prosperity area are counted by
+    // `fishProsperity` below and never touch this, so taking Prosperity does not
+    // make the next Palace fish dearer and does not satisfy private goal #28
+    // Fishy ("all of your fish in the Palace").
     fishPlaced: 0,
+    /**
+     * BAL-29: how many of this player's fish are on the board's PROSPERITY AREA
+     * — the second fish destination, which pays 3 coins instead of charging for
+     * a main action. Reset to 0 for everyone present at a festival, exactly like
+     * `fishPlaced`, because a festival returns ALL of a player's fish wherever
+     * they were sitting.
+     *
+     * A separate counter rather than a shared one: the two areas have separate
+     * price tracks by design (see PROSPERITY in rules.js), and the standing
+     * invariant is now `fish + fishPlaced + fishProsperity === fishMax`.
+     */
+    fishProsperity: 0,
     score: 0,
     pagodaFloorsRemaining: STARTING_RESOURCES.pagodaFloors,
     workersInPersonalSupply: STARTING_RESOURCES.workersInSupply,
@@ -261,19 +311,21 @@ export function createGame(playerConfigs, boardConfig = null, options = {}) {
   // workersInSupply workers in total, whichever seat they are in.
   //
   // It applies ONLY on a board with a single starter island — the 12-island
-  // board, so 2 and 3 players. Measured at four players on the two-starter
-  // board, the progression made things dramatically WORSE: flat 4/4/4/4 gives
-  // seats 28/26/23/24 (a 5-point spread, every seat inside 1 sigma), while
-  // 3/4/5/6 gives 43/22/20/14 — a 29-point spread with the first seat 6.7 sigma
-  // clear. The likely reason is dilution: with two starters, extra workers are
-  // split across both islands and buy less presence on either, so handing later
-  // seats more of them weakens rather than helps. With one starter every worker
-  // lands in the same place and the count is pure advantage.
-  const starterIslands = getStarterIslands(boardConfig);
-  const useProgression = starterIslands.length === 1;
-
+  // board, so 2 and 3 players. The two-starter board is compensated in COINS
+  // instead (BAL-28); see the seat-compensation block above createGame's player
+  // map for why, and never turn both on at once.
+  //
+  // The dilution reasoning still holds: with two starters, extra workers split
+  // across both islands and buy less presence on either. What has NOT held is
+  // the arithmetic that used to be quoted here — "flat 4/4/4/4 gives 28/26/23/24
+  // and 3/4/5/6 gives 43/22/20/14", measured 26 July 2026. Re-measured 7 August
+  // over 3,000 jittered games per arm, flat gives **33/28/21/18** and 3/4/5/6
+  // gives **17/21/29/32** — the progression now overshoots in the opposite
+  // direction, and the flat baseline it was compared against is itself broken.
+  // BAL-25's sixteen extra connections on that map are the likeliest cause.
+  // Do not trust a seat measurement taken before 1 August 2026.
   for (let i = 0; i < playerCount; i++) {
-    const toPlace = useProgression
+    const toPlace = useWorkerProgression
       ? STARTING_RESOURCES.startWorkersFirstSeat + i
       : STARTING_RESOURCES.workerOnBoard;
 
@@ -314,13 +366,45 @@ export function createGame(playerConfigs, boardConfig = null, options = {}) {
     availablePrivateGoals: remainingPrivateGoals,  // draw deck for `PG` water tiles
     // B5: the Sorin supply scales with the PLAYER COUNT (§3.13), not with the
     // board — the board configs deliberately carry no `sorinCount`.
+    //
+    // BAL-27: this is a CLOCK, not a stock. Emptying it starts the end of the
+    // game, but it never stops a festival: once it is at zero a festival takes
+    // its seal from an unlimited reserve (`sorinFromReserve`) instead.
     sorinSupply: SORIN_BY_PLAYER_COUNT[playerCount] ?? SORIN_BY_PLAYER_COUNT[2],
+    // BAL-27: seals taken from the reserve after the supply emptied. Purely a
+    // record — nothing reads it as a limit, because there is no limit.
+    sorinFromReserve: 0,
+    // Festivals held by ANYONE this game. Indexes FESTIVAL.sorinBonusLadder, so
+    // it is the table's shared position on the Sōrin Bonus track, not a stat.
+    // Kept separate from `sorinSupply` rather than derived from it: the supply
+    // stops decrementing at zero (see holdFestival step 1) while this keeps
+    // counting, and a bonus that silently climbed back up the ladder once the
+    // supply bottomed out would be a scoring bug in the last round of the game.
+    festivalsHeld: 0,
     turnCount: 0,
-    endGameTriggered: false,          // an end condition has fired; this turn is the last
+    endGameTriggered: false,          // an end condition has fired; the round is being played out
+    // BAL-27: table turns still owed once a trigger has fired, counting the turn
+    // it fired on. Set by checkEndGame(), counted down by endTurn(). null until
+    // a trigger fires. This is what makes the game end on a whole round rather
+    // than on whoever happened to trip the trigger.
+    finalTurnsRemaining: null,
     gameOver: false,
     gameOverReason: null,             // 'sorin' | 'pagoda' | 'goals'
     finalScoresApplied: false,        // guards calculateFinalScores against running twice
   };
+
+  // Optional design-analysis collector (stats-bot.md Step 3). Held in a WeakMap
+  // by statsCollector.js, NOT as a property, so it is invisible to the undo
+  // system's JSON round-trip and to bug-report-capture's structuredClone. The
+  // UI never passes one; harnesses do.
+  //
+  // It rides in `options` rather than as a second positional argument because
+  // that slot is already `boardConfig`.
+  attachStats(gameState, options.stats);
+  // Sample the opening purse. Without this the peak is only ever measured after
+  // the first coin MOVES, and at two players the starting hand is a meaningful
+  // share of everything anyone ever holds.
+  if (options.stats) options.stats.sampleCoins(gameState.players.map(p => [p.id, p.coins]));
 
   return gameState;
 }
@@ -428,7 +512,7 @@ export function buildBridge(gameState, connectionId, workerMovements = [], cells
 
   // Deduct bridge tokens and coins: 1 token and 1 coin per cell
   player.bridgeTokensRemaining -= cellCount;
-  player.coins -= cellCount;
+  adjustCoins(gameState, player, -cellCount, 'bridgeCells');
 
   // Collect water bonuses: only if bridge cells are placed exactly on bonus tiles
   let bonusesCollected = 0;
@@ -588,7 +672,7 @@ function awardPagodaTileReward(gameState, player, reward, islandId) {
   const amount = reward.amount || 0;
 
   if (reward.type === 'coins') {
-    player.coins += amount;
+    adjustCoins(gameState, player, amount, 'pagodaReward');
   } else if (reward.type === 'recruit') {
     const island = gameState.islands[islandId];
     const cap = getIslandWorkerCap(gameState, islandId);
@@ -794,7 +878,8 @@ export function holdFestival(gameState, islandId) {
     });
   }
 
-  // Festival caller gets Firefly Bonus: 2 VP per worker on islands directly connected by exactly 1 bridge
+  // Festival caller gets Firefly Bonus: FESTIVAL.fireflyBonusPerWorker VP per
+  // worker on islands directly connected by exactly 1 bridge (BAL-31: 1 VP)
   const fireflyVP = calculateFireflyBonus(gameState, islandId, player.id);
   vpScored[player.id] += fireflyVP;
 
@@ -809,13 +894,51 @@ export function holdFestival(gameState, islandId) {
   const fireflyOnIsland = countWorkers(islandId);
   const fireflyOnNeighbours = fireflyNeighbours.reduce((sum, id) => sum + countWorkers(id), 0);
 
+  // SŌRIN BONUS (Dean, 7 August 2026): the caller also takes the next rung of the
+  // table's shared ladder — 10 for the first festival of the game, 8 for the
+  // second, down to 0 from the ninth. See FESTIVAL.sorinBonusLadder.
+  //
+  // Read BEFORE the counter is bumped (resolution step 1 below), because the
+  // ladder is indexed by festivals ALREADY held: this festival is the
+  // (festivalsHeld + 1)th, and it takes rung `festivalsHeld`.
+  //
+  // Kept out of `vpScored` and applied on its own below so it can carry its own
+  // VP_SOURCE. Folding it into 'festivalCaller' would have made the one number
+  // this rule exists to move — how much the caller's timing is worth — invisible
+  // in exactly the stats table used to balance it.
+  const festivalNumber = gameState.festivalsHeld + 1;
+  const sorinBonus = festivalSorinBonus(gameState.festivalsHeld);
+
   // Apply scores
   for (const pidx in vpScored) {
-    gameState.players[parseInt(pidx)].score += vpScored[pidx];
+    const id = parseInt(pidx);
+    gameState.players[id].score += vpScored[pidx];
+    // Caller and bystanders are separate sources: "how much does calling a
+    // festival pay you" and "how much does it pay everyone else" are different
+    // design questions, and the caller's share is the one the festival timing
+    // argument turns on.
+    emit(gameState, EV.VP, {
+      playerId: id,
+      amount: vpScored[pidx],
+      source: id === player.id ? 'festivalCaller' : 'festivalPassive',
+    });
+  }
+
+  // The Sōrin Bonus, as its own award. Skipped entirely at 0 so the ladder's tail
+  // does not fill the score log with +0 lines.
+  if (sorinBonus > 0) {
+    player.score += sorinBonus;
+    vpScored[player.id] += sorinBonus;   // so the breakdown row's total is the whole take
+    emit(gameState, EV.VP, {
+      playerId: player.id,
+      amount: sorinBonus,
+      source: 'festivalSorinBonus',
+    });
   }
 
   for (const row of breakdown) {
     row.fireflyVP = row.id === player.id ? fireflyVP : 0;
+    row.sorinBonus = row.id === player.id ? sorinBonus : 0;
     row.totalVP = vpScored[row.id];
     row.scoreAfter = gameState.players[row.id].score;
   }
@@ -837,13 +960,24 @@ export function holdFestival(gameState, islandId) {
   // re-farmed. The name is kept because the UI and the bots read this field and
   // a rename would break them; read it as "festival held here".
   //
-  // Only the SUPPLY DECREMENT is conditional - you cannot take a Sorin that is
-  // not there, and an exhausted supply is an end-game trigger, so double-counting
-  // past zero would corrupt the game clock.
+  // BAL-27: the supply is a CLOCK, not a stock, so an empty supply never refuses
+  // a festival — the seal comes from an unlimited reserve instead. The two are
+  // tracked separately so `sorinSupply` stays the end-game clock (it stops at
+  // zero, and checkEndGame() reads that once) while `sorinFromReserve` records
+  // the borrowing. Rolling them into one signed number would either re-trigger
+  // the end or make the clock read as "-2 festivals left".
   islandState.pagoda.sorinCapped = true;
   if (gameState.sorinSupply > 0) {
     gameState.sorinSupply--;
+  } else {
+    gameState.sorinFromReserve = (gameState.sorinFromReserve || 0) + 1;
   }
+
+  // Step the Sōrin Bonus ladder on. UNCONDITIONAL, unlike the supply decrement
+  // above: the bonus is paid for holding a festival, so holding one always uses
+  // up a rung whether or not a physical seal was there to take. The value this
+  // festival paid was read further up, before this line.
+  gameState.festivalsHeld++;
 
   // 2. Every player with a worker on the island takes their fish back out of the
   //    Palace. R1: the price track is per player, so getting the fish back also
@@ -856,6 +990,12 @@ export function holdFestival(gameState, islandId) {
   //    two are the same number today — but this is the line private goal #26
   //    ("gain back ALL of your fish") is written against, and reading the field
   //    keeps the refill correct if the fish count ever moves again.
+  //
+  //    BAL-29: fish come back from the PROSPERITY AREA too, so `fishProsperity`
+  //    is cleared alongside `fishPlaced`. Nothing is destroyed by either use.
+  //    This line is load-bearing for the end-game guarantee: a festival is the
+  //    ONLY thing that refills Prosperity, which is what stops a table taking it
+  //    forever without ever advancing the Sōrin clock (see PROSPERITY).
   const callerFishBefore = player.fish;
   for (const pidx in islandState.workers) {
     const count = islandState.workers[pidx] || 0;
@@ -863,6 +1003,7 @@ export function holdFestival(gameState, islandId) {
       const attendee = gameState.players[parseInt(pidx)];
       attendee.fish = attendee.fishMax ?? STARTING_RESOURCES.fish;
       attendee.fishPlaced = 0;
+      attendee.fishProsperity = 0;
       const row = breakdown.find(r => r.id === attendee.id);
       if (row) row.fishReturned = true;
     }
@@ -947,7 +1088,22 @@ export function holdFestival(gameState, islandId) {
       neighbourIslands: fireflyNeighbours,
       vp: fireflyVP,
     },
+    // The Sōrin Bonus this festival paid, and where on the ladder it came from.
+    // `next` is what the FOLLOWING festival will pay — the modal shows it so a
+    // player leaves the biggest scoring event in the game knowing what waiting
+    // costs.
+    sorinBonus: {
+      vp: sorinBonus,
+      festivalNumber,
+      next: festivalSorinBonus(gameState.festivalsHeld),
+      ladder: FESTIVAL.sorinBonusLadder.slice(),
+    },
     sorinRemaining: gameState.sorinSupply,
+    // BAL-27: true when this festival's seal came from the reserve rather than
+    // the supply, i.e. it was held during the final round. The modal says so —
+    // otherwise "0 festivals left" while a festival is being resolved reads as a
+    // bug rather than as the rule.
+    sorinFromReserve: gameState.sorinFromReserve || 0,
   };
 }
 
@@ -1033,9 +1189,10 @@ export function move3(gameState, movements = []) {
     gameState.islands[move.from].workers[player.id]--;
     gameState.islands[move.to].workers[player.id] = (gameState.islands[move.to].workers[player.id] || 0) + 1;
 
-    player.coins -= move.tollCost;
+    // A toll is a TRANSFER: the total in play is unchanged, only who holds it.
+    adjustCoins(gameState, player, -move.tollCost, 'tollPaid');
     for (const ownerIdx of move.tollsOwed) {
-      gameState.players[ownerIdx].coins += 1;
+      adjustCoins(gameState, gameState.players[ownerIdx], 1, 'tollReceived');
     }
   }
 
@@ -1049,8 +1206,10 @@ export function move3(gameState, movements = []) {
  * (public or private, §7.1), or use a Lucky Fish for an extra main action (§7.4).
  * The fish IS the side action, not a free extra on top of one.
  *
- * BAL-19's Prosperity (§5.5) is a MAIN action, not one of these, so a player who
- * takes the money still has their side action — see prosperity().
+ * BAL-29 added a THIRD: Prosperity (§5.5), placing a Lucky Fish on the board's
+ * Prosperity area for coins. Read the rulebook's way it is not a third at all —
+ * it is the Lucky Fish's second destination — but either way it comes through
+ * here and spends the same one slot. See prosperity().
  *
  * getValidActions() gates on this, but every one of these entry points used
  * to SET turnState.sideActionDone without ever CHECKING it, so a bot or a
@@ -1087,6 +1246,7 @@ export function completePublicGoal(gameState, stackIndex) {
   }
 
   player.score += card.vp;
+  emit(gameState, EV.VP, { playerId: player.id, amount: card.vp, source: 'publicGoal' });
 
   // Move card to completed
   stack.completed.push(card);
@@ -1130,6 +1290,7 @@ export function completePrivateGoal(gameState, goalIndex) {
   }
 
   player.score += goal.vp;
+  emit(gameState, EV.VP, { playerId: player.id, amount: goal.vp, source: 'privateGoal' });
   player.privateGoalsCompleted.push(goal);
   player.privateGoals.splice(goalIndex, 1);
 
@@ -1137,39 +1298,66 @@ export function completePrivateGoal(gameState, goalIndex) {
 }
 
 /**
- * Take coins (BAL-19, §5.5) — the fifth Main Action.
+ * PROSPERITY (§5.5) — a SIDE action, taken by placing a Lucky Fish (BAL-29).
  *
- * Spend your MAIN ACTION to take PROSPERITY.coins and nothing else. This is the
- * game's rescue valve: the move a player makes when they have no money and no
- * legal build, and it is deliberately available even when they have plenty of
- * both, so that taking it is a decision rather than a status.
+ * Place `PROSPERITY.fishCost` of your fish on the board's Prosperity area and
+ * take `prosperityPayout()` coins. This is the game's rescue valve: the move a
+ * player makes when they have no money and no legal build, and it is
+ * deliberately available even when they have plenty of both, so that taking it
+ * is a decision rather than a status.
  *
- * The SIDE ACTION IS UNAFFECTED. This function sets `mainActionDone` and nothing
- * else, so a player who takes the money may still complete a goal or spend a
- * Lucky Fish in the same turn, exactly as after any other main action. Do not be
- * tempted to close `sideActionDone` here — that would make the action strictly
- * worse than it measured, and the numbers in balance-changes.md were taken with
- * the side action open.
+ * IT SPENDS THE SIDE ACTION, the same slot as claiming a goal and the same slot
+ * as the Palace. Two consequences that the rest of the engine leans on:
  *
- * There is no per-game limit and no per-turn limit beyond the obvious one: it is
- * the main action, so it happens at most once a turn by construction.
+ *   - THE MAIN ACTION IS UNTOUCHED. A player who takes the money still builds,
+ *     moves or holds a festival this turn. Closing `mainActionDone` here would
+ *     be BAL-19 back.
+ *   - IT IS ONCE A TURN by construction, with no counter needed anywhere.
  *
- * Replaces discardPrivateGoal(), which is deleted along with its
- * `turnState.goalDiscardDone` gate — see PROSPERITY in rules.js for why.
+ * Charging the side action is what makes it a decision — declining it buys you a
+ * goal card. The no-slot version was measured and rejected; the peak-coin table
+ * in PROSPERITY (rules.js) is why, and `PROSPERITY.freeAction` still runs it for
+ * comparison.
+ *
+ * The END-GAME GUARANTEE is carried by the fish, not by this slot: at most
+ * `fishMax / fishCost` Prosperities can happen before a festival is needed to
+ * refill them, and a festival spends a Sōrin off the end-game clock.
+ *
+ * Palace prices are untouched — `fishPlaced` is Palace-only and this advances
+ * `fishProsperity` instead, so taking Prosperity never makes the next Lucky Fish
+ * dearer and never satisfies private goal #28 Fishy.
+ *
+ * Replaces the BAL-19 main-action form. Which in turn replaced
+ * discardPrivateGoal(), deleted along with its `turnState.goalDiscardDone` gate.
  */
 export function prosperity(gameState) {
   const player = gameState.players[gameState.currentPlayerIndex];
+  const fishCost = PROSPERITY.fishCost;
 
-  // A Lucky Fish buys a Bridge, a Pagoda or a Festival and nothing else (§7.4),
-  // so it can never pay for this — and paying 3 coins to gain 3 would be a
-  // pointless loop anyway. Hence the plain flag check rather than
-  // canTakeMainAction(), which would let a pending fish action through.
-  if (gameState.turnState && gameState.turnState.mainActionDone) {
-    throw new Error('Main action already taken this turn');
+  // The slot. Deliberately NOT a check on mainActionDone — that would be the
+  // BAL-19 rule back, and it is the single most likely way this reverts by
+  // accident.
+  //
+  // `PROSPERITY.freeAction` is the rejected no-slot arm, off in every committed
+  // build; it is a harness switch, not a rule.
+  if (!PROSPERITY.freeAction) {
+    requireSideAction(gameState, 'take Prosperity');
   }
 
-  player.coins += prosperityPayout(gameState, player.id);
-  gameState.turnState.mainActionDone = true;
+  if ((player.fish || 0) < fishCost) {
+    throw new Error(
+      fishCost === 1
+        ? 'No Lucky Fish available (Prosperity costs a fish)'
+        : `Prosperity costs ${fishCost} Lucky Fish (you have ${player.fish || 0})`
+    );
+  }
+
+  player.fish -= fishCost;
+  player.fishProsperity = (player.fishProsperity || 0) + fishCost;
+
+  adjustCoins(gameState, player, prosperityPayout(gameState, player.id), 'prosperity');
+
+  if (!PROSPERITY.freeAction) gameState.turnState.sideActionDone = true;
 }
 
 /**
@@ -1223,6 +1411,12 @@ export function prosperityPayout(gameState, playerId) {
  * 3rd 7, indexed by your own `fishPlaced`. What another player has spent is
  * irrelevant. A festival returns your fish and resets the price with them.
  * B8: all FOUR main actions are available, Move 3 included (§7.4).
+ *
+ * BAL-29: `fishPlaced` counts PALACE fish only. A player who has put fish on the
+ * Prosperity area has fewer fish in hand but the same Palace price — the two
+ * destinations are priced independently by design — so the two checks below
+ * genuinely test different things and both are needed: `fishPlaced` guards the
+ * end of the cost ladder, `player.fish` guards actually having a fish to place.
  */
 export function spendLuckyFish(gameState, extraMainAction) {
   const player = gameState.players[gameState.currentPlayerIndex];
@@ -1252,7 +1446,7 @@ export function spendLuckyFish(gameState, extraMainAction) {
   }
 
   // Deduct coins and fish, and advance this player's own price track
-  player.coins -= cost;
+  adjustCoins(gameState, player, -cost, 'luckyFish');
   player.fish--;
   player.fishPlaced = fishPlaced + 1;
 
@@ -1268,13 +1462,25 @@ export function spendLuckyFish(gameState, extraMainAction) {
  * End the current player's turn
  */
 export function endTurn(gameState) {
-  // R5 (§8): once a trigger has fired the game is over as soon as THAT TURN
-  // ends - there is no "finish the round so everyone has equal turns". This
-  // deliberately reverses the earlier D12 decision, so the trigger player does
-  // not hand their opponents a free extra turn to react with.
+  // R5 (§8), as rewritten by BAL-27: a trigger no longer ends the game on the
+  // turn it fires. The ROUND IS PLAYED OUT, so every player finishes the game
+  // having taken the same number of turns. checkEndGame() worked out how many
+  // table turns that is; this counts them down, and the game closes when the
+  // last seat in the round has finished.
+  //
+  // This restores the original D12 behaviour that the 25 July 2026 R5 reversed.
+  // The reason it is safe to restore is that the Sorin supply is no longer a
+  // stock — see the `sorinSupply` comment in createGame(). The old objection to
+  // playing the round out was that a triggering festival left the players after
+  // it in a broken game with no seals to take; now they simply take one from the
+  // reserve.
   if (gameState.endGameTriggered && !gameState.gameOver) {
-    gameState.gameOver = true;
-    calculateFinalScores(gameState);
+    gameState.finalTurnsRemaining = (gameState.finalTurnsRemaining ?? 1) - 1;
+    if (gameState.finalTurnsRemaining <= 0) {
+      gameState.finalTurnsRemaining = 0;
+      gameState.gameOver = true;
+      calculateFinalScores(gameState);
+    }
   }
 
   // Move to next player
@@ -1305,9 +1511,11 @@ export function endTurn(gameState) {
 /**
  * Check end-game conditions
  *
- * A trigger does NOT end the game mid-turn: it flags the end, and endTurn()
- * closes the game when the CURRENT turn finishes (R5). All three triggers go
- * through this same path.
+ * A trigger does NOT end the game mid-turn: it flags the end, works out how much
+ * of the round is left to play, and endTurn() closes the game when that runs out
+ * (R5 / BAL-27). All three triggers go through this same path, and only the
+ * FIRST one to fire counts — the early return below means a second trigger going
+ * off during the final round cannot re-open or extend the clock.
  */
 export function checkEndGame(gameState) {
   // Already over, or the end has already been flagged - nothing to do.
@@ -1338,6 +1546,18 @@ export function checkEndGame(gameState) {
 
   gameState.endGameTriggered = true;
   gameState.gameOverReason = reason;
+
+  // BAL-27: how much round is left. Play always runs seat 0 → seat N-1 and
+  // repeats, so the turns still owed are the current player's own (they finish
+  // the turn they are in) plus one each for every seat after them. That is
+  // exactly `players.length - currentPlayerIndex`, and it lands everyone on the
+  // same number of turns.
+  //
+  // A trigger that fires on the LAST seat of the round therefore owes one turn —
+  // the current one — and the game ends as soon as it is over, which is both
+  // correct and identical to the pre-BAL-27 behaviour in that one case.
+  gameState.finalTurnsRemaining =
+    gameState.players.length - gameState.currentPlayerIndex;
 }
 
 /**
@@ -1369,9 +1589,68 @@ export function calculateFinalScores(gameState) {
  * array of the same player objects - it never mutates the game state, so it is
  * safe to call from a renderer.
  */
+/**
+ * Move coins, and tell the collector.
+ *
+ * EVERY coin change in the engine goes through here. Not for the arithmetic —
+ * `player.coins += n` was never wrong — but because two things can only be known
+ * at the moment of the change:
+ *
+ *   WHERE THE MONEY CAME FROM. `reason` builds a coin-flow ledger for free, which
+ *   is what answers "is Prosperity paying for itself" without a bespoke probe.
+ *
+ *   THE PEAK. stats-bot.md 5.7/5.8 ask for the highest total in play and the
+ *   highest one player ever held, because the box is printed with 50 coins and
+ *   the engine models no supply at all — it will happily run a game the physical
+ *   prototype cannot. A peak sampled at end of turn WOULD BE WRONG: Prosperity
+ *   pays 3 coins and the same turn can spend them on bridge cells, so the high
+ *   water mark never appears in an end-of-turn snapshot.
+ *
+ * The whole table is sampled on every change, not just the player who moved,
+ * because "most coins in play at once" is a property of the table. A toll is the
+ * case that proves it: one player pays, another receives, per-player peaks can
+ * move and the total in play does not change at all.
+ */
+export function adjustCoins(gameState, player, delta, reason) {
+  if (!delta) return;
+  player.coins += delta;
+  emit(gameState, EV.COINS, { playerId: player.id, delta, reason, total: player.coins });
+  const stats = getStats(gameState);
+  if (stats) stats.sampleCoins(gameState.players.map(p => [p.id, p.coins]));
+}
+
 export function getFinalRankings(gameState) {
   return [...gameState.players].sort(
-    (a, b) => (b.score - a.score) || (b.coins - a.coins)
+    (a, b) => (b.score - a.score) || ((b.coins || 0) - (a.coins || 0))
+  );
+}
+
+/**
+ * Who won (B9, §8 step 5)
+ *
+ * Returns an ARRAY, always. One entry is an outright win; two or more is a
+ * genuine shared victory - level on VP *and* on the coin tie-break, which §8
+ * leaves as a draw rather than inventing a third tier.
+ *
+ * WHY THIS EXISTS, and why every harness must call it rather than sorting for
+ * itself. Until 07/08/2026 nothing outside `tests/rules-audit.mjs` called
+ * `getFinalRankings()`, and every simulation harness picked a winner with
+ * `scores.indexOf(Math.max(...scores))`. `indexOf` returns the FIRST match, so
+ * every tied game was silently awarded to the lowest-numbered seat - which is
+ * the seat whose win rate the project has spent seven builds trying to explain.
+ * The arena scripts had the opposite bug: they called every VP tie a draw and
+ * never applied the coin tie-break at all.
+ *
+ * The lesson generalises past this game: a harness must ask the engine who won,
+ * because only the engine knows the tie-break rules. See
+ * SIMULATION_DRIVEN_BALANCE_METHOD §8.
+ */
+export function getWinners(gameState) {
+  const ranked = getFinalRankings(gameState);
+  if (ranked.length === 0) return [];
+  const top = ranked[0];
+  return ranked.filter(
+    p => p.score === top.score && (p.coins || 0) === (top.coins || 0)
   );
 }
 
@@ -1566,8 +1845,9 @@ export function getIslandPieceCounts(gameState, islandId) {
 
 /**
  * The Firefly Bonus for the festival caller
- * B3 (§6.3): 2 VP for every worker of ANY owner standing on the FESTIVAL ISLAND
- * ITSELF, plus 2 VP for every worker of any owner on an island exactly one
+ * B3 (§6.3): FESTIVAL.fireflyBonusPerWorker VP (BAL-31: 1) for every worker of
+ * ANY owner standing on the FESTIVAL ISLAND ITSELF, plus the same for every
+ * worker of any owner on an island exactly one
  * bridge away. The workers on the island were previously omitted, which quietly
  * halved the bonus on a busy island; they score the island's base rate AND the
  * firefly rate, because they are two different awards (the base rate is paid to
@@ -1611,7 +1891,7 @@ function calculateFireflyBonus(gameState, festivalIslandId, festivalCallerId) {
   // B3: the festival island itself counts, then every island one bridge away.
   const adjacent = [festivalIslandId, ...getIslandsOneBridgeAway(gameState, festivalIslandId)];
 
-  // Count workers on those islands (2 VP per worker, whoever owns them)
+  // Count workers on those islands (at the flat rate, whoever owns them)
   for (const islandId of adjacent) {
     const islandState = gameState.islands[islandId];
     if (!islandState) continue;
@@ -1741,9 +2021,10 @@ function collectWaterBonus(gameState, player, bonus, connection = null) {
     case '7VP':
       // Coins and VP are collected immediately
       if (bonus.reward === 'coins') {
-        player.coins += bonus.amount;
+        adjustCoins(gameState, player, bonus.amount, 'waterCoins');
       } else if (bonus.reward === 'vp') {
         player.score += bonus.amount;
+        emit(gameState, EV.VP, { playerId: player.id, amount: bonus.amount, source: 'water' });
       }
       break;
 
@@ -1832,7 +2113,6 @@ export function getValidActions(gameState, playerId) {
   const canPagoda = canTakeMainAction(gameState, playerId, MAIN_ACTIONS.BUILD_PAGODA);
   const canMove3 = canTakeMainAction(gameState, playerId, MAIN_ACTIONS.MOVE_3);
   const canSideAction = canTakeSideAction(gameState, playerId);
-  const canMainAction = canTakeMainAction(gameState, playerId, MAIN_ACTIONS.PROSPERITY);
 
   // Festival actions - for each island the player has a worker on that meets
   // the three structural requirements (BAL-18 removed the majority test)
@@ -1969,18 +2249,35 @@ export function getValidActions(gameState, playerId) {
     }
   }
 
-  // Take coins (§5.5, BAL-19) — the fifth MAIN action.
+  // Prosperity (§5.5, BAL-29) — a SIDE action, taken by placing a Lucky Fish on
+  // the board's Prosperity area.
   //
-  // Gated on canMainAction like every other main action, and NOT on being poor:
-  // the rule only works as a decision if a player with a board full of options is
-  // offered it and declines. Excluded when a Lucky Fish is pending, because a
-  // fish buys a Bridge, Pagoda or Festival only (§7.4) — canTakeMainAction()
-  // would wave a pending fish through, so this reads the flag directly.
-  if (canMainAction && !(gameState.turnState || {}).pendingLuckyFishAction) {
+  // Gated on the SIDE ACTION and on FISH IN HAND. Not on canMainAction — a
+  // player who has already built still gets this — and not on being poor: the
+  // rule only works as a decision if a player with a board full of options is
+  // offered it and declines.
+  //
+  // A pending Lucky Fish action is not a reason to withhold it. That exclusion
+  // existed because Prosperity was a MAIN action and a fish may not buy one of
+  // those; the two are unrelated now. In practice spendLuckyFish() has already
+  // closed the side action by then, so `canSideAction` covers it anyway — which
+  // is the point of gating on the slot rather than on a flag.
+  //
+  // `PROSPERITY.freeAction` is the rejected no-slot arm; mirrored here because a
+  // menu that disagrees with the engine makes the AI loop retry forever — bug
+  // ffbug-20260801-164532-w780, exactly.
+  if ((canSideAction || PROSPERITY.freeAction)
+      && (player.fish || 0) >= PROSPERITY.fishCost) {
     actions.push({
+      // A STRING LITERAL, deliberately, like every other action in this
+      // function. tests/sim/driver-check.mjs works out what the engine can
+      // propose by regexing this function's source for `type: '...'`, so a
+      // constant here reads as "the engine never constructs prosperity" and
+      // fails the driver cross-check. See SIDE_ACTIONS in rules.js for the
+      // canonical name.
       type: 'prosperity',
       description: `Take ${prosperityPayout(gameState, playerId)} coins `
-        + '(main action; side action still allowed)',
+        + `for ${PROSPERITY.fishCost} Lucky Fish (side action)`,
     });
   }
 

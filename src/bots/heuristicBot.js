@@ -41,6 +41,7 @@ import { getChainBonus, getIslandGroupSize } from '../engine/scoring.js';
 import { describeProgress } from '../engine/goal-conditions.js';
 import {
   FESTIVAL,
+  festivalSorinBonus,
   ISLAND_SIZES,
   PROSPERITY,
   LUCKY_FISH_COSTS,
@@ -174,31 +175,34 @@ const BRIDGE_TOKEN_VP = 0.6;
 const MAX_BRIDGE_CROSSINGS = 3;
 
 // One Main Action and one optional Side Action per turn.
-const MAIN_ACTION_TYPES = ['bridge', 'pagoda', 'festival', 'move3', 'prosperity'];
+const MAIN_ACTION_TYPES = ['bridge', 'pagoda', 'festival', 'move3'];
 const SIDE_ACTION_TYPES = [
   'completePublicGoal',
   'completePrivateGoal',
   'luckyFish',
   'spendLuckyFish',
+  // BAL-29: Prosperity is the Lucky Fish's second destination and spends the
+  // same one side action, so it belongs HERE and not in MAIN_ACTION_TYPES. A
+  // no-slot version was tried and rejected on measurement; if it ever comes
+  // back, this entry is what has to move.
+  'prosperity',
 ];
-/**
- * BAL-19 deleted the game's only FREE action (BAL-17's private-goal bin). Take
- * Coins replaced it and is a MAIN action, so it is gated by mainActionDone like
- * every other one and needs no table of its own. The lists above are complete.
- */
 
 /**
- * What a Lucky Fish may buy (§7.4): "one of the 4 main actions (Build a Bridge,
- * Build a Pagoda, Move 3, Hold a Festival)". Prosperity is a main action, so it
- * belongs in MAIN_ACTION_TYPES above and is gated by mainActionDone - but it is
- * NOT on the fish's menu, and spendLuckyFish() in game.js throws on it.
+ * What a Lucky Fish may buy at THE PALACE (§7.4): "one of the 4 main actions
+ * (Build a Bridge, Build a Pagoda, Move 3, Hold a Festival)".
  *
- * This must be its own list rather than a filter over MAIN_ACTION_TYPES because
- * the two answer different questions: "does this spend my main action?" (yes for
- * Prosperity) and "can a fish pay for this?" (no). BAL-19 added Prosperity to
- * the first and the fish planner, reading the first, started offering it - the
- * bot then proposed a fish-bought Prosperity every turn, the engine refused it
- * every turn, and the AI loop retried forever (bug ffbug-20260801-164532-w780).
+ * Since BAL-29 this is the same set as MAIN_ACTION_TYPES, because Prosperity is
+ * no longer a main action. It is KEPT as its own list anyway: the two answer
+ * different questions ("does this spend my main action?" and "can a Palace fish
+ * pay for this?"), and they have already diverged once. BAL-19 added Prosperity
+ * to MAIN_ACTION_TYPES and the fish planner, reading that list, started offering
+ * it - the bot proposed a fish-bought Prosperity every turn, the engine refused
+ * it every turn, and the AI loop retried forever (bug
+ * ffbug-20260801-164532-w780). Collapsing them into one constant re-arms that.
+ *
+ * Note that a fish can now reach Prosperity by the OTHER route - placing it on
+ * the Prosperity area - but that is not a purchase and never comes through here.
  */
 const LUCKY_FISH_ACTION_TYPES = ['bridge', 'pagoda', 'festival', 'move3'];
 
@@ -387,6 +391,11 @@ export function filterByTurnState(gameState, actions) {
 
   return (actions || []).filter(action => {
     if (!action || action.endTurn || action.type === 'endTurn') return false;
+    // PROSPERITY.freeAction is the measured-and-rejected no-slot arm, off in
+    // every committed build. When a harness turns it on, Prosperity is not a
+    // side action at all and must not be filtered as one — without this the arm
+    // measures a half-free rule and reports a number that flatters it.
+    if (PROSPERITY.freeAction && action.type === 'prosperity') return true;
     if (turnState.mainActionDone && MAIN_ACTION_TYPES.includes(action.type)) return false;
     if (turnState.sideActionDone && SIDE_ACTION_TYPES.includes(action.type)) return false;
     return true;
@@ -462,8 +471,8 @@ function evaluateAction(gameState, action, playerId) {
  * Hold a Festival.
  * Everyone scores their own pieces on the island at the island's rate, so a
  * festival can be a gift to an opponent. The caller alone gets the Firefly
- * Bonus - 2 VP per worker of ANY owner on the festival island and on every
- * island one bridge away (B3) - which is usually the larger half of the deal.
+ * Bonus - FESTIVAL.fireflyBonusPerWorker per worker of ANY owner on the festival
+ * island and on every island one bridge away (B3).
  */
 function scoreFestival(gameState, action, playerId) {
   const islandId = action.islandId;
@@ -488,6 +497,18 @@ function scoreFestival(gameState, action, playerId) {
 
   let score = mine * vp;
   score += estimateFireflyBonus(gameState, islandId);
+
+  // The Sōrin Bonus (Dean, 7 August 2026). Straight VP to the caller and no
+  // estimate is needed - the rung is a fact about the game state, not about this
+  // island - so it goes in at face value.
+  //
+  // Note what this does to the DECLINE branch below, which is the whole point of
+  // the rule: unlike the island's VP, the bonus is not withheld by passing. A
+  // rival who calls the festival instead takes the same rung, and the bot's next
+  // festival is then worth one rung less whatever it does. So the bonus is
+  // charged as a gain here and NOT discounted by CONTESTED_VP_AVOIDABLE - waiting
+  // never preserves it.
+  score += festivalSorinBonus(gameState.festivalsHeld || 0);
 
   // What declining ACTUALLY costs. The old model charged the opponents' payout
   // in full against every festival, as though passing meant the island never
@@ -638,13 +659,12 @@ function scoreBridge(gameState, action, playerId) {
   // it, so every bridge that lengthens the chain is paid for doing so.
   let score = chainProgressValue(gameState, chainAfter) - chainProgressValue(gameState, chainBefore);
 
-  if (chainAfter > chainBefore) {
-    const rivalBest = gameState.players
-      .filter(p => p.id !== playerId)
-      .reduce((max, p) => Math.max(max, getIslandGroupSize(gameState, p.id)), 0);
-    // Progress towards the +15 VP for the longest chain overall.
-    score += chainAfter > rivalBest ? 3 : 1;
-  }
+  // BAL-30 deleted the +15 for holding the largest group of all, so the term
+  // that used to sit here — a bonus for out-building every rival's network — is
+  // gone with it. The bot no longer looks at anyone else's group size when
+  // pricing a bridge: end-game island scoring depends only on your own network,
+  // and a heuristic that still raced for the biggest would be chasing a reward
+  // the engine stopped paying.
 
   // The bridge is a piece on BOTH islands: it scores the island's rate at any
   // festival held at either end. A duplicate of
@@ -661,8 +681,11 @@ function scoreBridge(gameState, action, playerId) {
   score += festivalUnlockValue(gameState, from, connection.id) +
            festivalUnlockValue(gameState, to, connection.id);
 
-  // Firefly reach: every worker on the far island becomes 2 VP to us at a
-  // festival on the near one, and the other way round. Adjacency is a property
+  // Firefly reach: every worker on the far island becomes firefly VP to us at a
+  // festival on the near one, and the other way round. The 0.3 weight below was
+  // tuned when the rate was 2; BAL-31 halved the rate and the weight has NOT
+  // been re-tuned, so this term now slightly over-values a bridge into a crowd.
+  // Adjacency is a property
   // of the ISLAND PAIR and ignores who owns the bridge (see
   // estimateFireflyBonus), so if anything already spans this pair the two
   // islands are adjacent already and a further bridge adds none of it.
@@ -1207,17 +1230,29 @@ function scoreProsperity(gameState, action, playerId) {
   const player = gameState.players[playerId];
   if (!player) return null;
 
-  // Mirror the engine's gate so the bot never proposes what it would refuse. A
-  // pending Lucky Fish action is excluded there too — a fish buys a Bridge,
-  // Pagoda or Festival only.
-  const turnState = gameState.turnState || {};
-  if (turnState.mainActionDone || turnState.pendingLuckyFishAction) return null;
+  // Mirror the engine's gate so the bot never proposes what it would refuse.
+  // BAL-29: the SIDE ACTION and the fish. Not `mainActionDone` — a player who
+  // has already built may still take the money — and not
+  // `pendingLuckyFishAction`, which is subsumed by the side-action check because
+  // spendLuckyFish() closes that slot on its way through.
+  if (!PROSPERITY.freeAction && (gameState.turnState || {}).sideActionDone) return null;
+  if ((player.fish || 0) < PROSPERITY.fishCost) return null;
 
-  // No subtraction for the main action given up: this IS the main action, so it
-  // competes against bridge / pagoda / festival / move3 on the same VP scale and
-  // the best of them wins. Subtracting the alternative here would double-count
-  // the cost and the bot would never take the money even when frozen.
+  // THE FISH IS SUBTRACTED HERE; the side action is not.
+  //
+  // The slot is handled the way scoreLuckyFish() handles it — by competing on
+  // one scale. Prosperity, the Palace and both goal claims all score into the
+  // same side-action slot, so the best of them wins by construction and
+  // subtracting the alternative here would double-count it.
+  //
+  // The FISH is a different cost and does need pricing, because it outlives the
+  // turn. FISH_SLOT_VP is the price scoreLuckyFish() already pays for exactly
+  // this: "and now that fish is out of my hand until a festival gives it back".
+  // A Prosperity fish owes it in full — unlike a fish that buys a festival,
+  // which comes straight back in the same action, nothing about placing one here
+  // returns it early.
   const value = prosperityValue(gameState, playerId)
+    - PROSPERITY.fishCost * FISH_SLOT_VP
     + (coinsBuyBackATurn(gameState, playerId, prosperityPayout(gameState, playerId))
         ? BROKE_TURN_VP : 0);
 
@@ -1329,6 +1364,14 @@ const TURNS_PER_GOAL_CARD = 4;
 function estimateRemainingTurns(gameState) {
   const players = Math.max(1, gameState.players.length);
 
+  // BAL-27: once a trigger has fired there is nothing left to estimate. The game
+  // plays the round out, so what remains is a known number of TABLE turns —
+  // converted here to the asking player's own turns, the unit the three rate
+  // estimates below are already in.
+  if (gameState.endGameTriggered) {
+    return Math.max(1, Math.round((gameState.finalTurnsRemaining || 0) / players));
+  }
+
   const floorsLeft = gameState.players.reduce(
     (fewest, p) => Math.min(fewest, p.pagodaFloorsRemaining || 0),
     Infinity
@@ -1383,6 +1426,16 @@ export function planLuckyFish(gameState, playerId) {
   // The blunt upstream version - suppress Prosperity whenever a fish is
   // affordable - measured as noise either way (37.5% / 33.3%), so nothing is
   // shipped here yet. The harness is left in place to test a sharper one.
+  //
+  // BAL-29 CHANGES THE SHAPE OF THIS ENTIRELY, and the numbers above are now
+  // historical. Prosperity no longer costs the main action, so "the play that
+  // was always available is to take that action for free and keep the fish" is
+  // no longer the alternative - the two are not competing for a slot at all.
+  // What they compete for now is THE SAME FISH, directly: one fish is either 3
+  // coins here or one main action at the Palace. scoreProsperity() prices that
+  // with FISH_SLOT_VP, which is the same price this function pays below, so the
+  // comparison is at least on one scale. Whether it lands in the right place is
+  // unmeasured - re-run the harness before trusting either side of it.
 
   const placed = player.fishPlaced || 0;
   if (placed >= LUCKY_FISH_COSTS.length) return null;   // all of them already in the Palace
@@ -1912,7 +1965,7 @@ const countIslandPieces = getIslandPieceCounts;
 
 /**
  * DUPLICATES ENGINE RULE calculateFireflyBonus().
- * B3: the festival caller scores 2 VP per worker - ANY owner's worker - on the
+ * B3: the festival caller scores the flat firefly rate per worker - ANY owner's worker - on the
  * festival island ITSELF as well as on every island joined to it by a bridge.
  */
 function estimateFireflyBonus(gameState, islandId) {

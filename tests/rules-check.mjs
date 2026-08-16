@@ -60,6 +60,11 @@ const { createGame, holdFestival, move3, endTurn, checkEndGame, calculateFinalSc
 const { getIslandGroupSize, getChainBonus } = scoring;
 const { islandHasRoomForWorker } = movement;
 const FIREFLY_PER_WORKER = rules.FESTIVAL.fireflyBonusPerWorker;
+// The Sōrin Bonus the caller takes for the FIRST festival of a game. Every check
+// below holds exactly one festival on a fresh state, so this is the rung every
+// one of them lands on. Read from the ladder for the same reason the firefly
+// rate is: a re-tuned ladder should not read as a defect in six other checks.
+const FIRST_FESTIVAL_BONUS = rules.festivalSorinBonus(0);
 
 // ---------------------------------------------------------------------------
 // State-building helpers
@@ -281,7 +286,9 @@ check('D2', 'festival scores only bridges touching the festival island', () => {
   // B3 (§6.3): the firefly counts workers on the festival island ITSELF as well
   // as on directly connected islands — 1 worker here, and every other island has
   // been cleared, so 1 worker at the flat rate.
-  const expected = 3 * vp + 1 * FIREFLY_PER_WORKER;
+  // ...and the Sōrin Bonus: this is the first festival of the game, so the caller
+  // takes the top rung of the ladder on top of everything else.
+  const expected = 3 * vp + 1 * FIREFLY_PER_WORKER + FIRST_FESTIVAL_BONUS;
   assert.strictEqual(
     gained[0],
     expected,
@@ -320,18 +327,24 @@ check('D3', 'a player with pagoda floors but no worker still scores at a festiva
   // P1: 2 floors, no worker — still scores, which is the point of this check.
   assert.strictEqual(gained[1], 2 * vp, `P1 (2 pagoda floors, no worker) gained ${gained[1]} VP, expected ${2 * vp}`);
   // P0: 2 workers + 2 touching bridges = 4 pieces, plus the B3 firefly bonus
-  // for each of its 2 workers standing on the festival island itself.
-  const expectedP0 = 4 * vp + 2 * FIREFLY_PER_WORKER;
+  // for each of its 2 workers standing on the festival island itself, plus the
+  // first rung of the Sōrin Bonus ladder for calling it. P1's total above is
+  // untouched by both — they are the caller's alone.
+  const expectedP0 = 4 * vp + 2 * FIREFLY_PER_WORKER + FIRST_FESTIVAL_BONUS;
   assert.strictEqual(gained[0], expectedP0, `P0 (2 workers, 2 bridges) gained ${gained[0]} VP, expected ${expectedP0}`);
 });
 
 // ---------------------------------------------------------------------------
 // D5 — applyEndGameBonuses() in scoring.js is fully written but never called,
-// so the longest-chain bonus (up to 40 VP + 15 for the overall longest) is
-// silently worth zero.
+// so the island-group ladder (up to 40 VP) is silently worth zero.
+//
+// BAL-30: the ladder is now the WHOLE of end-game island scoring. The +15 that
+// used to go to the holder of the largest group of all is deleted, so the
+// expectation below is the board's table and nothing added to it — and P0
+// holding the only group on the board must NOT earn a comparative bonus.
 // ---------------------------------------------------------------------------
 
-check('D5', 'longest-chain bonus is applied by calculateFinalScores()', () => {
+check('D5', 'the island-group ladder is applied by calculateFinalScores()', () => {
   const gs = newGame(2);
   clearWorkers(gs);
   for (const connectionId of findChain(gs, 5)) {
@@ -343,7 +356,7 @@ check('D5', 'longest-chain bonus is applied by calculateFinalScores()', () => {
   const chain = getIslandGroupSize(gs, 0);
   assert.ok(chain >= 4, `harness bug: built a 5-island chain but scoring.js reports ${chain}`);
   const chainBonus = getChainBonus(gs, chain);
-  const expected = chainBonus + 15; // table bonus + LONGEST_CHAIN_BONUS for the overall longest
+  const expected = chainBonus; // BAL-30: the board's table, and nothing else
 
   const before = scores(gs);
   calculateFinalScores(gs);
@@ -353,8 +366,10 @@ check('D5', 'longest-chain bonus is applied by calculateFinalScores()', () => {
     gained[0],
     expected,
     `P0 gained ${gained[0]} VP at final scoring, expected ${expected} ` +
-      `(chain of ${chain} islands = ${chainBonus} VP, +15 for the overall longest). ` +
-      `applyEndGameBonuses() in src/engine/scoring.js is probably still unimported.`
+      `(a group of ${chain} islands = ${chainBonus} VP from the board's ladder). ` +
+      (gained[0] === expected + 15
+        ? `That is exactly 15 too many — the BAL-30 deletion of the "largest group of all" bonus has been reverted.`
+        : `applyEndGameBonuses() in src/engine/scoring.js is probably still unimported.`)
   );
   assert.strictEqual(gained[1], 0, `P1 has no bridges but gained ${gained[1]} VP`);
 });
@@ -420,8 +435,13 @@ check('BAL-18', 'an outnumbered player with a worker present may hold the festiv
 
   // Everyone still scores their own pieces, which is what makes calling from
   // behind a real cost: P0 takes 1 piece x 2 VP plus the firefly bonus for all
-  // 4 workers standing here; P1 takes 5 pieces x 2 VP and no bonus.
-  assert.strictEqual(gained[0], 1 * 2 + 4 * FIREFLY_PER_WORKER, `caller gained ${gained[0]} VP`);
+  // 4 workers standing here plus the first Sōrin Bonus rung; P1 takes 5 pieces
+  // x 2 VP and neither bonus.
+  assert.strictEqual(
+    gained[0],
+    1 * 2 + 4 * FIREFLY_PER_WORKER + FIRST_FESTIVAL_BONUS,
+    `caller gained ${gained[0]} VP`
+  );
   assert.strictEqual(gained[1], 5 * 2, `the outnumbering player gained ${gained[1]} VP`);
 });
 
@@ -568,18 +588,22 @@ check('D8', 'buildBridge rejects cells that are not a legal lane for the connect
 });
 
 // ---------------------------------------------------------------------------
-// R5 — the game ends at the END OF THE TURN on which a trigger fired.
+// R5 — a trigger fires, then THE ROUND IS PLAYED OUT so every player finishes
+// the game on the same number of turns.
 //
-// This REVERSES the old D12 check that used to live here ("complete the round so
-// all players get equal turns"). Dean, 25 July 2026: a trigger does not buy the
-// other players a final turn to react with. A trigger still does not end the
-// game mid-turn — checkEndGame() only raises endGameTriggered, and endTurn()
-// closes the game out — but the very next endTurn() is the last one.
+// This is BAL-27 (Dean, 7 August 2026), which re-reverses the 25 July R5 ruling
+// and restores the original D12 behaviour. The 25 July objection was that the
+// players after the trigger were left in a broken game with no Sorin to take;
+// BAL-27 answers it by making the Sorin supply a clock rather than a stock, so
+// a festival held in the final round takes its seal from an unlimited reserve.
+//
+// A trigger still does not end the game mid-turn — checkEndGame() only raises
+// endGameTriggered — but now endTurn() has to count the round out.
 //
 // The check is behavioural, so it does not care what the flag is named.
 // ---------------------------------------------------------------------------
 
-check('R5', 'the game ends at the end of the turn the trigger fired on', () => {
+check('R5', 'the round is played out so every player takes the same number of turns', () => {
   const gs = newGame(2);
   resetTurn(gs, 0); // P0 (the start player) triggers the end
   gs.sorinSupply = 0; // end-game condition 1
@@ -593,15 +617,78 @@ check('R5', 'the game ends at the end of the turn the trigger fired on', () => {
       'must still be allowed to finish the turn they are in.'
   );
 
-  endTurn(gs); // the triggering turn ends -> so does the game
+  endTurn(gs); // P0's turn ends — but P1 has had one turn fewer
+  assert.strictEqual(
+    gs.gameOver,
+    false,
+    'the game ended the moment the triggering turn did — BAL-27 plays the round out, so ' +
+      'P1 is still owed the turn that levels the count.'
+  );
+  assert.strictEqual(gs.currentPlayerIndex, 1, 'play did not pass to P1 for the final turn');
+
+  endTurn(gs); // P1 takes the last turn of the round -> the game closes
   assert.strictEqual(
     gs.gameOver,
     true,
-    'the triggering turn ended but the game carried on — R5 ends it immediately, ' +
-      'it does not play the round out.'
+    'the round finished and the game still had not ended — BAL-27 ends it once every ' +
+      'player has had the same number of turns, not later.'
   );
   assert.ok(gs.gameOverReason, 'gameOver is set but gameOverReason is null');
   assert.ok(gs.finalScoresApplied, 'the game ended without final scoring being applied');
+});
+
+// A trigger on the LAST seat of the round owes only the turn it fired on: the
+// count is already level, so nothing is added. This is the one case where
+// BAL-27 and the old sudden-death rule agree, and it is the case most likely to
+// be broken by an off-by-one in the countdown.
+check('R5', 'a trigger on the last seat of the round ends the game with that turn', () => {
+  const gs = newGame(3);
+  resetTurn(gs, 2); // P2 is the last seat
+  gs.sorinSupply = 0;
+  checkEndGame(gs);
+
+  assert.ok(gs.endGameTriggered, 'the end-game trigger did not fire');
+  endTurn(gs);
+  assert.strictEqual(
+    gs.gameOver,
+    true,
+    'the last seat in the round triggered the end and the game carried on — everyone ' +
+      'already had equal turns, so nothing was owed.'
+  );
+});
+
+// The Sorin supply is a clock, not a stock (BAL-27). An empty supply must not
+// make a festival unavailable, and the borrowing has to be recorded rather than
+// silently swallowed — otherwise "0 festivals left" and a festival happening are
+// indistinguishable from a bug.
+check('R5', 'an empty Sorin supply still allows a festival, taken from the reserve', () => {
+  const gs = newGame(2);
+  clearWorkers(gs);
+  const { conn, festival } = pickFestivalConnection(gs);
+  setTile(gs, festival, { size: 'small', vp: 2 });
+  setWorkers(gs, festival, { 0: 1 });
+  addBridge(gs, conn.id, 0);
+  gs.islands[festival].pagoda.floors = [{ playerId: 0 }];
+  resetTurn(gs, 0);
+
+  gs.sorinSupply = 0;   // the supply is already spent...
+  checkEndGame(gs);     // ...so the end game is under way
+  assert.ok(gs.endGameTriggered, 'the end-game trigger did not fire');
+
+  const held = gs.festivalsHeld;
+  holdFestival(gs, festival);  // must not throw: the supply never refuses a festival
+
+  assert.strictEqual(
+    gs.sorinFromReserve,
+    1,
+    'a festival held on an empty supply did not record a seal taken from the reserve'
+  );
+  assert.strictEqual(gs.sorinSupply, 0, 'the supply went below zero — it is a clock, it stops at 0');
+  assert.strictEqual(
+    gs.festivalsHeld,
+    held + 1,
+    'the Sōrin Bonus ladder did not step on for a festival paid out of the reserve'
+  );
 });
 
 // ---------------------------------------------------------------------------

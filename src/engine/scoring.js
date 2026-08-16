@@ -2,7 +2,7 @@
  * End-game scoring calculations for Firefly Festival
  */
 
-import { LONGEST_CHAIN } from './rules.js';
+import { emit, EV } from './statsCollector.js';
 
 function getConnection(gameState, connectionId) {
   const connections = (gameState.board && gameState.board.connections) || [];
@@ -107,37 +107,34 @@ export function getChainBonus(gameState, chainLength) {
  * B9: as well as adjusting the scores, this records the breakdown on
  * `player.endGame` so the end screen can show WHY a player finished where they
  * did rather than just a total:
- *   { chainLength, chainBonus, longestChainBonus }
- * All three are plain numbers (never undefined), so the object survives the undo
+ *   { chainLength, chainBonus }
+ * Both are plain numbers (never undefined), so the object survives the undo
  * system's JSON round-trip. BAL-15 kept these field names — `chainLength` now
  * holds the largest GROUP size — so old saved games and bug reports still render.
  *
- * BAL-13: there used to be a fourth field, a VP penalty seeded at 0 here and
- * filled in by calculateFinalScores(). The side action that charged it is
- * deleted, so the chain bonuses are the whole of end-game scoring and this is
- * now the only function that writes `endGame`. The end screen renders one fewer
- * row.
+ * BAL-13: there used to be a VP penalty field, seeded at 0 here and filled in by
+ * calculateFinalScores(). The side action that charged it is deleted, so this is
+ * now the only function that writes `endGame`.
+ *
+ * BAL-30 (Dean, 8 August 2026): there used to be a `longestChainBonus` field
+ * too — a flat +15 to whoever held the largest group of all, ties included. It
+ * is DELETED. End-game island scoring is now entirely a function of your own
+ * network: you look your own group size up in your own board's ladder and that
+ * is the whole of it. Nothing here compares one player against another any more,
+ * which is why this function no longer needs a first pass to find the maximum.
  */
 export function applyEndGameBonuses(gameState) {
-  // BAL-15: largest connected group of islands, not longest route through them.
-  const chains = gameState.players.map(player => ({
-    player,
-    length: getIslandGroupSize(gameState, player.id),
-  }));
-
-  // Find the biggest group of all; ties each score the +15
-  const maxLength = Math.max(...chains.map(c => c.length), 0);
-
-  for (const { player, length } of chains) {
+  for (const player of gameState.players) {
+    // BAL-15: largest connected group of islands, not longest route through them.
+    const length = getIslandGroupSize(gameState, player.id);
     const chainBonus = getChainBonus(gameState, length);
-    const longestChainBonus = maxLength > 0 && length === maxLength ? LONGEST_CHAIN.bonus : 0;
 
-    player.score += chainBonus + longestChainBonus;
+    player.score += chainBonus;
+    emit(gameState, EV.VP, { playerId: player.id, amount: chainBonus, source: 'chain' });
 
     player.endGame = {
       chainLength: length,
       chainBonus,
-      longestChainBonus,
     };
   }
 }

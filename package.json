@@ -5,8 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "npx http-server -p 8080 -c-1",
-    "test": "node tests/rules-check.mjs && node tests/goals-check.mjs && node tests/smoke.mjs",
+    "test": "node tests/rules-check.mjs && node tests/goals-check.mjs && node tests/sim-checks.mjs && node tests/smoke.mjs",
     "test:rules": "node tests/rules-check.mjs",
+    "sim:check": "node tests/sim-checks.mjs",
+    "sim:audit": "node tests/sim/audit-switches.mjs",
+    "sim:noise": "node tests/sim/noise-floor.mjs",
     "test:goals": "node tests/goals-check.mjs",
     "test:game": "node tests/smoke.mjs",
     "test:game:4p": "node tests/smoke.mjs --players=4",

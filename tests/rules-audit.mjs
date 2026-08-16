@@ -430,92 +430,153 @@ check('R1b', 'a festival returns fish AND resets fishPlaced to 0 for everyone pr
 });
 
 // ===========================================================================
-// BAL-19 - TAKE COINS (5.5). The fifth MAIN ACTION: take rules.PROSPERITY.coins
-// and do nothing else with your main action. Your SIDE ACTION is untouched.
+// BAL-29 - PROSPERITY (5.5). A SIDE ACTION: place PROSPERITY.fishCost of your
+// Lucky Fish on the board's Prosperity area and take PROSPERITY.coins. It spends
+// the SAME ONE SIDE ACTION as claiming a goal, and leaves the MAIN action alone.
 //
-// This replaces BAL-17's "discard a private goal for coins", which is deleted,
-// which in turn replaced BAL-13's fish sacrifice, which replaced 7.3's Crow.
-// R2f is the check that no part of any of them survived.
+// This is a rewrite of BAL-19, which shipped the same payout as the fifth MAIN
+// action. BAL-19 in turn replaced BAL-17's "discard a private goal for coins",
+// which replaced BAL-13's fish sacrifice, which replaced 7.3's Crow. R2f is the
+// check that no part of any of them survived.
 //
-// R2c is the one that matters most, and it is the mirror image of the check it
-// replaces. The old rule's whole design was that it was FREE; this one's whole
-// design is that it COSTS THE MAIN ACTION AND ONLY THE MAIN ACTION. The two ways
-// to get it wrong are to leave the side action open on a rule that should close
-// it (it should not), or to close the side action on a rule that must leave it
-// open (it must). Every measurement in balance-changes.md was taken with the
-// side action open.
+// R2c is still the one that matters most, and BAL-29 MOVED IT ONE SLOT. Under
+// BAL-19 the criterion was "spends the MAIN action and only that"; now it is
+// "spends the SIDE action and only that". A single stray `mainActionDone = true`
+// in prosperity() would pass every other check in this file and quietly be the
+// old rule back.
 //
-// The numbers below come from rules.PROSPERITY.coins everywhere EXCEPT R2e,
-// which is the one place that asserts the printed value itself (the B7a pattern).
+// A third version - costing NO slot at all - was implemented, measured and
+// rejected (see PROSPERITY in rules.js). It survives as the `freeAction` probe,
+// which is why several checks below clear it explicitly rather than assuming.
+//
+// R2b carries the rule's whole reason for existing: the fish supply is the only
+// throttle, so a player cannot take Prosperity more than fishMax times without a
+// festival happening - and a festival spends a Sōrin off the end-game clock.
+// That bound is what makes the end of the game structural rather than an appeal
+// to Prosperity being a losing line.
+//
+// The numbers below come from rules.PROSPERITY everywhere EXCEPT R2e, which is
+// the one place that asserts the printed values themselves (the B7a pattern).
 // ===========================================================================
 
-check('R2a', 'taking coins pays out and spends the main action', () => {
+check('R2a', 'Prosperity pays out, takes a fish, and spends the SIDE action', () => {
   const gs = newGame(2);
   beginTurn(gs, 0);
 
   const player = gs.players[0];
   const coinsBefore = player.coins;
+  const fishBefore = player.fish;
   const opponentCoins = gs.players[1].coins;
   const handBefore = player.privateGoals.length;
 
-  expectOk(() => prosperity(gs), 'take coins');
+  expectOk(() => prosperity(gs), 'take Prosperity');
 
   // Read the payout from the constant rather than baking it in: a check that
-  // copies the number fails for a balance change rather than for a defect. What
-  // is under test is that the coins are PAID and the main action is SPENT.
+  // copies the number fails for a balance change rather than for a defect.
   assert.strictEqual(
     player.coins - coinsBefore, rules.PROSPERITY.coins,
     `the ${rules.PROSPERITY.coins}-coin payout was not made `
       + `(gained ${player.coins - coinsBefore})`
   );
-  assert.strictEqual(gs.turnState.mainActionDone, true, 'the main action was not spent');
 
-  // Nothing else moved: this action touches the purse and the turn flag, and
-  // that is all.
+  // The fish is the price, and it goes to the PROSPERITY AREA, not the Palace.
+  assert.strictEqual(
+    fishBefore - player.fish, rules.PROSPERITY.fishCost,
+    `Prosperity should cost ${rules.PROSPERITY.fishCost} fish `
+      + `(took ${fishBefore - player.fish})`
+  );
+  assert.strictEqual(
+    player.fishProsperity, rules.PROSPERITY.fishCost,
+    'the fish did not land on the Prosperity area'
+  );
+  assert.strictEqual(
+    player.fishPlaced, 0,
+    'Prosperity advanced fishPlaced - that counter is the PALACE, and the two '
+      + 'areas are priced separately'
+  );
+
+  // The slot: side spent, main untouched.
+  assert.strictEqual(gs.turnState.sideActionDone, true, 'the side action was not spent');
+  assert.strictEqual(gs.turnState.mainActionDone, false, 'the MAIN action was spent');
+
+  // Nothing else moved.
   assert.strictEqual(gs.players[1].coins, opponentCoins, "P1's purse moved");
   assert.strictEqual(player.privateGoals.length, handBefore, 'the hand moved');
 });
 
-check('R2b', 'taking coins is once per turn, and comes back next turn', () => {
+check('R2b', 'the fish supply is the throttle - and it is the end-game guarantee', () => {
   const gs = newGame(2);
-  beginTurn(gs, 0);
+  const player = gs.players[0];
+  const supply = player.fish;
 
-  prosperity(gs);
+  assert.ok(supply > 0, 'the test needs a player holding fish');
+
+  // ONE A TURN, because it is the side action - and that falls out of the slot
+  // with no counter anywhere. A second attempt in the same turn is refused.
+  beginTurn(gs, 0);
+  expectOk(() => prosperity(gs), 'the first Prosperity of the turn');
   expectThrow(() => prosperity(gs), 'a second Prosperity in the same turn');
   assert.ok(
     !getValidActions(gs, 0).some(a => a.type === 'prosperity'),
-    'getValidActions() still offers Prosperity after the main action is spent'
+    'getValidActions() still offers Prosperity after the side action is spent'
   );
-  // No other main action is on the menu either - it really was the turn's one
-  // main action, not a free extra.
-  for (const t of ['bridge', 'pagoda', 'festival', 'move3']) {
-    assert.ok(
-      !getValidActions(gs, 0).some(a => a.type === t),
-      `${t} is still offered after Prosperity spent the main action`
-    );
+
+  // Spend the rest of the supply, one per turn.
+  const uses = Math.floor(supply / rules.PROSPERITY.fishCost);
+  for (let i = 1; i < uses; i++) {
+    beginTurn(gs, 0);
+    expectOk(() => prosperity(gs), `Prosperity on turn ${i + 1}`);
   }
 
+  // ...and then it is dry. THIS is the end-game guarantee: without this throw a
+  // table could take Prosperity forever and never advance a trigger. Note it is
+  // carried by the FISH, not by the slot - the slot only caps the rate.
   beginTurn(gs, 0);
+  assert.strictEqual(player.fish, 0, 'the fish supply did not run out as expected');
+  expectThrow(() => prosperity(gs), 'Prosperity with no fish left');
   assert.ok(
-    getValidActions(gs, 0).some(a => a.type === 'prosperity'),
-    'Prosperity did not come back on a later turn'
+    !getValidActions(gs, 0).some(a => a.type === 'prosperity'),
+    'getValidActions() still offers Prosperity with no fish in hand'
   );
-  expectOk(() => prosperity(gs), 'Prosperity on a LATER turn');
+
+  // A NEW TURN DOES NOT REFILL IT. Only a festival does (R1b/R2i), and a
+  // festival spends a Sorin. If this ever passes, the fish have become a
+  // per-turn allowance rather than a resource and the guarantee is gone.
+  beginTurn(gs, 0);
+  assert.strictEqual(player.fish, 0, 'a new turn refilled the fish supply');
+  expectThrow(() => prosperity(gs), 'Prosperity on a later turn with no fish');
 });
 
-check('R2c', 'taking coins spends the MAIN action and leaves the SIDE action alone', () => {
+check('R2c', 'Prosperity spends the SIDE action and leaves the MAIN action alone', () => {
   const gs = newGame(2);
   beginTurn(gs, 0);
 
   prosperity(gs);
 
-  // THE criterion. A player who takes the money may still complete a goal or
-  // spend a Lucky Fish this turn. Closing the side action here would work, pass
-  // every other check in this file, and quietly be a different rule.
+  // THE criterion, one slot over from the BAL-19 check this replaces.
   assert.strictEqual(
-    gs.turnState.sideActionDone, false,
-    'Prosperity spent the SIDE action - it is a main action and must not'
+    gs.turnState.mainActionDone, false,
+    'Prosperity spent the MAIN action - BAL-29 took it off that list and it must not'
   );
+  assert.strictEqual(
+    gs.turnState.sideActionDone, true,
+    'Prosperity did not spend the SIDE action - the no-slot version was measured '
+      + 'and rejected, see PROSPERITY in rules.js'
+  );
+
+  // So the main action is still on the menu afterwards...
+  const offered = getValidActions(gs, 0).map(a => a.type);
+  assert.ok(
+    offered.some(t => ['bridge', 'pagoda', 'festival', 'move3'].includes(t)),
+    'no main action is offered after Prosperity - it must leave the main action intact'
+  );
+  // ...and no other SIDE action is.
+  for (const t of ['completePublicGoal', 'completePrivateGoal', 'luckyFish']) {
+    assert.ok(
+      !offered.includes(t),
+      `${t} is still offered after Prosperity spent the side action`
+    );
+  }
 
   // It is available to a player with a board full of options, not only to a
   // stuck one. The rule only works as a decision if a rich player is offered it
@@ -529,30 +590,38 @@ check('R2c', 'taking coins spends the MAIN action and leaves the SIDE action alo
   );
 });
 
-check('R2d', 'a Lucky Fish cannot buy Prosperity', () => {
-  // 7.4: a fish buys a Bridge, a Pagoda or a Festival. Letting it buy Prosperity
-  // would be a coin loop - pay 3 for the fish, gain 3 back - and
-  // canTakeMainAction() waves a pending fish action through, so prosperity()
-  // reads the flag directly.
+check('R2d', 'a Lucky Fish cannot BUY Prosperity at the Palace', () => {
+  // 7.4: a Palace fish buys one of the four MAIN actions. Prosperity is not one
+  // of them any more, so spendLuckyFish() must refuse it outright - paying 3
+  // coins for a fish to gain 3 coins is the loop that has always been forbidden.
   const gs = newGame(2);
   beginTurn(gs, 0);
+  expectThrow(() => spendLuckyFish(gs, 'prosperity'), 'a Palace fish buying Prosperity');
 
-  gs.turnState.mainActionDone = true;
-  gs.turnState.pendingLuckyFishAction = 'prosperity';
+  // The BAL-19 gate on `pendingLuckyFishAction` is gone, and does not need
+  // replacing: a Palace purchase has already closed the side action, so the slot
+  // check refuses Prosperity for the right reason rather than a special-cased
+  // one. Gating on the SLOT rather than on the flag is what makes that true.
+  const mid = newGame(2);
+  beginTurn(mid, 0);
+  mid.players[0].coins = 40;
+  spendLuckyFish(mid, MAIN_ACTIONS.MOVE_3);
 
   assert.ok(
-    !getValidActions(gs, 0).some(a => a.type === 'prosperity'),
-    'Prosperity is offered while a Lucky Fish action is pending'
+    !getValidActions(mid, 0).some(a => a.type === 'prosperity'),
+    'Prosperity is offered after a Palace fish already spent the side action'
   );
-  expectThrow(() => prosperity(gs), 'Prosperity paid for by a Lucky Fish');
+  expectThrow(() => prosperity(mid), 'Prosperity after the side action is spent');
 });
 
-check('R2g', 'the Prosperity BUTTON dies with the main action, fish or no fish', () => {
+check('R2g', 'the Prosperity BUTTON is gated on the SIDE action and on FISH', () => {
   // Dean, 26 July 2026: the engine was right and the button was wrong. The action
   // column's own list of main actions was written out by hand and never gained
   // 'prosperity' when BAL-19 added it, so the button stayed lit and clickable all
-  // turn — the player pressed it, prosperity() threw, and nothing happened. The
-  // list is now Object.values(rules.MAIN_ACTIONS), which is what this checks.
+  // turn - the player pressed it, prosperity() threw, and nothing happened.
+  //
+  // BAL-29 moves which list it has to be on. It must now be on the SIDE list, or
+  // the same defect comes straight back one slot over.
   if (!boardRender || typeof boardRender.getActionUnavailableReason !== 'function') {
     assert.fail('src/ui/board-render.js exports no getActionUnavailableReason()');
   }
@@ -568,66 +637,173 @@ check('R2g', 'the Prosperity BUTTON dies with the main action, fish or no fish',
   assert.strictEqual(reasonFor(gs, 'prosperity'), null,
     'Prosperity is unavailable on a fresh turn');
 
-  prosperity(gs);
-  assert.ok(reasonFor(gs, 'prosperity'),
-    'the Prosperity button is still live after taking the coins');
-
-  // Any main action spends the turn, so Prosperity must go with it.
-  beginTurn(gs, 0);
+  // The MAIN action being spent must NOT close it - that is the whole change.
   gs.turnState.mainActionDone = true;
-  assert.ok(reasonFor(gs, 'prosperity'),
-    'the Prosperity button is still live after another main action');
-
-  // R2d in the UI: a pending fish must not reopen Prosperity, or the button
-  // offers a click that prosperity() throws on.
-  gs.turnState.pendingLuckyFishAction = 'prosperity';
-  assert.ok(reasonFor(gs, 'prosperity'),
-    'a pending Lucky Fish reopened the Prosperity button');
-
-  // ...while still reopening the actions a fish may actually buy (B8).
-  gs.turnState.pendingLuckyFishAction = 'move3';
-  assert.notStrictEqual(reasonFor(gs, 'move3'), 'Main action already taken this turn',
-    'a paid-for Lucky Fish action is refused as "already taken"');
-
-  // And it comes back next turn.
-  gs.turnState.pendingLuckyFishAction = null;
-  beginTurn(gs, 0);
   assert.strictEqual(reasonFor(gs, 'prosperity'), null,
-    'Prosperity did not come back on the next turn');
+    'the Prosperity button died with the MAIN action - it is a side action now');
+
+  // ...but the SIDE action being spent must.
+  gs.turnState.sideActionDone = true;
+  assert.ok(reasonFor(gs, 'prosperity'),
+    'the Prosperity button is still live after the side action is spent');
+
+  // No fish: dead, and for the right reason.
+  beginTurn(gs, 0);
+  gs.players[0].fish = 0;
+  assert.ok(reasonFor(gs, 'prosperity'),
+    'the Prosperity button is still live with no fish in hand');
+
+  // Prosperity must NOT be on the engine's main-action list, or board-render
+  // will grey it out off mainActionDone and undo the rule.
+  assert.ok(
+    !Object.values(rules.MAIN_ACTIONS).includes('prosperity'),
+    'prosperity is back in rules.MAIN_ACTIONS - board-render.js gates that whole '
+      + 'list on mainActionDone'
+  );
 });
 
-check('R2e', 'the printed terms: 3 coins, a main action, no per-game cap', () => {
-  // The ONE place the value itself is written down; everything else reads
-  // rules.PROSPERITY.coins. If the price is ever re-pitched, this is the check
-  // that is supposed to fail.
-  assert.strictEqual(rules.PROSPERITY.coins, 3, 'Prosperity should pay 3 coins');
+check('R2h', 'the Palace and the Prosperity area have SEPARATE price tracks', () => {
+  // BAL-29, decided explicitly (Dean, 8 Aug 2026). Fish on the Prosperity area
+  // must not make the next Palace fish dearer, and must not satisfy private goal
+  // #28 Fishy ("have all of your fish in the Palace").
+  const gs = newGame(2);
+  const player = gs.players[0];
+  player.coins = 40;
 
-  // 3 coins is the first Lucky Fish rung, deliberately: the rescue buys back
-  // exactly one action and nothing more. If the fish ladder is re-priced without
-  // revisiting this, the rescue silently stops rescuing.
+  // One a turn now (R2b), so this takes two turns rather than two calls.
+  beginTurn(gs, 0);
+  prosperity(gs);
+  beginTurn(gs, 0);
+  prosperity(gs);
+  beginTurn(gs, 0);
+
+  assert.strictEqual(player.fishPlaced, 0, 'Prosperity moved the Palace counter');
+
+  // The next Palace fish is still on the FIRST rung.
+  const fishAction = getValidActions(gs, 0).find(a => a.type === 'luckyFish');
+  assert.ok(fishAction, 'no Lucky Fish action offered with a fish still in hand');
+  assert.strictEqual(
+    fishAction.cost, rules.LUCKY_FISH_COSTS[0],
+    `the Palace price moved to ${fishAction.cost} after two Prosperities - the `
+      + 'tracks must be independent'
+  );
+
+  // #28 Fishy is not satisfied by fish sitting on the Prosperity area. Two of
+  // the three fish are placed, but none of them in the Palace. Asked through
+  // checkGoalCondition() with the card's own condition, so this fails if either
+  // the metric or the card wiring drifts.
+  assert.strictEqual(
+    checkGoalCondition(gs, 0, { metric: 'allFishInPalace', op: '>=', value: 1 }),
+    false,
+    'private goal #28 Fishy counts Prosperity fish as being in the Palace'
+  );
+});
+
+check('R2i', 'a festival returns fish from the PROSPERITY AREA too', () => {
+  // The other half of R2b's guarantee: the fish supply is finite, and a festival
+  // is the only thing that refills it. If Prosperity fish were destroyed instead,
+  // the valve would cap at fishMax uses for the whole game and BAL-19's deadlock
+  // measurements would come straight back.
+  const gs = newGame(2);
+  clearWorkers(gs);
+  gs.players[0].coins = 50;
+  gs.players[1].coins = 50;
+
+  const { conn, festival } = pickFestivalConnection(gs);
+  setTile(gs, festival, { size: 'small', vp: 2 });
+  setWorkers(gs, festival, { 0: 2, 1: 1 });
+  setFloors(gs, festival, 0, 1);      // small needs 1 floor (B1/R9)
+  addBridge(gs, conn.id, 0);          // and >= 1 bridge (B2)
+
+  beginTurn(gs, 0);
+  prosperity(gs);                     // caller: one fish on the Prosperity area
+  beginTurn(gs, 1);
+  prosperity(gs);                     // attendee: same
+  // Prosperity and the Palace are the SAME side action (BAL-29), so the
+  // attendee's Palace fish has to wait for their next turn. Both areas must end
+  // up holding a fish, or this check cannot tell the two clears apart.
+  beginTurn(gs, 1);
+  spendLuckyFish(gs, MAIN_ACTIONS.BUILD_BRIDGE);   // ...and one in the Palace
+
+  assert.ok(gs.players[0].fishProsperity > 0, 'the caller has no fish on Prosperity');
+  assert.ok(gs.players[1].fishProsperity > 0, 'the attendee has no fish on Prosperity');
+  assert.ok(gs.players[1].fishPlaced > 0, 'the attendee has no fish in the Palace');
+
+  beginTurn(gs, 0);
+  holdFestival(gs, festival);
+
+  for (const p of gs.players) {
+    assert.strictEqual(p.fishProsperity, 0,
+      `${p.name}.fishProsperity was not cleared by the festival`);
+    assert.strictEqual(p.fishPlaced, 0,
+      `${p.name}.fishPlaced was not cleared by the festival`);
+    assert.strictEqual(p.fish, p.fishMax,
+      `${p.name} did not get ALL of their fish back (${p.fish} of ${p.fishMax})`);
+  }
+});
+
+check('R2e', 'the printed terms: 3 coins for 1 fish, a side action, no per-game cap', () => {
+  // The ONE place the values themselves are written down; everything else reads
+  // rules.PROSPERITY. If either is ever re-pitched, this is the check that is
+  // supposed to fail.
+  assert.strictEqual(rules.PROSPERITY.coins, 3, 'Prosperity should pay 3 coins');
+  assert.strictEqual(rules.PROSPERITY.fishCost, 1, 'Prosperity should cost 1 fish');
+
+  // 3 coins is the first Lucky Fish rung, and BAL-29 makes that relationship
+  // sharper than BAL-19 did: one fish placed on the Prosperity area pays for
+  // exactly one fish at the Palace. A broke player holding two fish can always
+  // convert one into an action. Re-price either side without the other and that
+  // stops being true.
   assert.strictEqual(
     rules.PROSPERITY.coins, rules.LUCKY_FISH_COSTS[0],
     `Prosperity pays ${rules.PROSPERITY.coins} but the first fish rung costs `
-      + `${rules.LUCKY_FISH_COSTS[0]} - BAL-19 priced them to match`
+      + `${rules.LUCKY_FISH_COSTS[0]} - they are priced to match`
   );
 
-  // It is on the MAIN action list, which is what makes it cost a turn.
+  // The fish supply must be able to pay for it at all, or the rule is dead on
+  // arrival for every player at setup.
+  assert.ok(
+    rules.STARTING_RESOURCES.fish >= rules.PROSPERITY.fishCost,
+    `Prosperity costs ${rules.PROSPERITY.fishCost} fish but a player starts with `
+      + `${rules.STARTING_RESOURCES.fish}`
+  );
+
+  // It is a SIDE action, and it is not a main one.
   assert.strictEqual(
-    rules.MAIN_ACTIONS.PROSPERITY, 'prosperity',
-    'Prosperity is missing from rules.MAIN_ACTIONS'
+    rules.SIDE_ACTIONS.PROSPERITY, 'prosperity',
+    'Prosperity is missing from rules.SIDE_ACTIONS'
   );
   assert.ok(
-    !Object.values(rules.SIDE_ACTIONS).includes('prosperity'),
-    'Prosperity is listed as a SIDE action'
+    !Object.values(rules.MAIN_ACTIONS).includes('prosperity'),
+    'Prosperity is still listed as a MAIN action - BAL-29 took it off that list'
+  );
+  assert.strictEqual(
+    rules.BONUS_ACTIONS, undefined,
+    'rules.BONUS_ACTIONS survives - the no-slot version was rejected and its '
+      + 'action category went with it'
   );
 
-  // No per-game cap anywhere on the player: the gate is turnState.mainActionDone
-  // and nothing else. A counter used as a LIMIT would be a rule change.
+  // The rejected no-slot arm must be OFF in a committed build. It is kept as a
+  // probe so a future re-measurement has something to compare against; left on,
+  // it silently reverts the rule.
+  assert.strictEqual(
+    rules.PROSPERITY.freeAction, false,
+    'PROSPERITY.freeAction is on - that is the measured-and-rejected no-slot arm'
+  );
+
+  // No per-game cap anywhere on the player: the gate is the fish supply and
+  // nothing else. A counter used as a LIMIT would be a rule change.
+  // `fishProsperity` is deliberately not in this list - it is a location, not a
+  // cap, and it is cleared by every festival.
   const gs = newGame(2);
   for (const player of gs.players) {
     for (const key of ['prosperityUsed', 'prosperityRemaining', 'coinsTaken']) {
       assert.ok(!(key in player), `${player.name}.${key} exists - a per-game cap crept in`);
     }
+    assert.strictEqual(
+      player.fishProsperity, 0,
+      `${player.name}.fishProsperity should start at 0`
+    );
   }
 });
 
@@ -838,27 +1014,62 @@ check('R4', 'a public goal awards VP only — no coins, workers or bonus actions
 });
 
 // ===========================================================================
-// R5 — the game is over at the END OF THE TURN on which a trigger fires, not a
-// full round later. (This deliberately reverses the old D12 behaviour.)
+// R5 — a trigger starts the end; the ROUND IS THEN PLAYED OUT so that every
+// player finishes the game having taken the same number of turns (BAL-27,
+// 7 August 2026). This restores the D12 behaviour the 25 July R5 had reversed;
+// what makes it safe is that the Sorin supply is now a clock rather than a
+// stock, so the players after the trigger are not left without seals.
 // ===========================================================================
 
-check('R5', 'the game ends at the end of the turn the trigger fired on', () => {
-  for (const playerCount of [2, 3]) {
-    const gs = newGame(playerCount);
-    beginTurn(gs, 0);
-    gs.sorinSupply = 0;               // end-game trigger 1
-    checkEndGame(gs);
-    assert.ok(gs.endGameTriggered, `${playerCount}p: the end-game trigger did not fire`);
-    assert.strictEqual(gs.gameOver, false, `${playerCount}p: gameOver was set before the turn had even ended`);
+check('R5', 'a trigger plays the round out and everyone ends on equal turns', () => {
+  for (const playerCount of [2, 3, 4]) {
+    // Fire the trigger from every seat in turn: the number of turns still owed
+    // depends on where in the round it goes off, which is exactly the part an
+    // off-by-one would get wrong.
+    for (let seat = 0; seat < playerCount; seat++) {
+      const gs = newGame(playerCount);
+      const label = `${playerCount}p, trigger on seat ${seat}`;
 
-    endTurn(gs);
-    assert.strictEqual(
-      gs.gameOver,
-      true,
-      `${playerCount}p: the triggering turn ended but the game carried on — R5 ends it immediately`
-    );
-    assert.ok(gs.gameOverReason, `${playerCount}p: gameOver is set but gameOverReason is null`);
-    assert.ok(gs.finalScoresApplied, `${playerCount}p: the game ended without final scoring being applied`);
+      // Walk to the triggering seat so turnCount reflects a real round in
+      // progress rather than a hand-set index.
+      for (let i = 0; i < seat; i++) endTurn(gs);
+      assert.strictEqual(gs.currentPlayerIndex, seat, `${label}: harness failed to reach the seat`);
+
+      gs.sorinSupply = 0;               // end-game trigger 1
+      checkEndGame(gs);
+      assert.ok(gs.endGameTriggered, `${label}: the end-game trigger did not fire`);
+      assert.strictEqual(gs.gameOver, false, `${label}: gameOver was set before the turn had even ended`);
+      assert.strictEqual(
+        gs.finalTurnsRemaining,
+        playerCount - seat,
+        `${label}: wrong number of turns owed — the triggering player plus every seat after them`
+      );
+
+      // Every seat after the triggering one is still owed a turn.
+      for (let remaining = playerCount - seat; remaining > 1; remaining--) {
+        endTurn(gs);
+        assert.strictEqual(
+          gs.gameOver,
+          false,
+          `${label}: the game ended with ${remaining - 1} turn(s) of the round still owed`
+        );
+      }
+
+      const turnsBefore = gs.turnCount;
+      endTurn(gs);                      // the last seat of the round finishes
+      assert.strictEqual(
+        gs.gameOver,
+        true,
+        `${label}: the round finished and the game carried on`
+      );
+      assert.strictEqual(
+        (turnsBefore + 1) % playerCount,
+        0,
+        `${label}: the game ended part-way through a round — turns are not equal`
+      );
+      assert.ok(gs.gameOverReason, `${label}: gameOver is set but gameOverReason is null`);
+      assert.ok(gs.finalScoresApplied, `${label}: the game ended without final scoring being applied`);
+    }
   }
 });
 
@@ -1478,16 +1689,100 @@ check('B3', 'the firefly bonus counts workers on the festival island too', () =>
 
   // P0: 2 workers + 1 floor + 1 bridge = 4 pieces, at the tile rate
   // Firefly (caller only): 3 workers here + 2 next door, at the flat rate
+  // Sōrin Bonus (caller only): the top rung, since this is the game's first
+  // festival. Read from the ladder for the same reason the rates above are.
   const expectedIsland = 4 * vp;
   const expectedFirefly = (3 + 2) * perWorker;
+  const expectedSorin = rules.festivalSorinBonus(0);
+  const expectedTotal = expectedIsland + expectedFirefly + expectedSorin;
   assert.strictEqual(
     gained[0],
-    expectedIsland + expectedFirefly,
-    `the caller gained ${gained[0]} VP, expected ${expectedIsland + expectedFirefly} ` +
-      `(${expectedIsland} island + ${expectedFirefly} firefly). ` +
-      `${gained[0] === expectedIsland + 2 * perWorker ? 'The 3 workers on the festival island itself are missing from the Firefly Bonus.' : ''}`
+    expectedTotal,
+    `the caller gained ${gained[0]} VP, expected ${expectedTotal} ` +
+      `(${expectedIsland} island + ${expectedFirefly} firefly + ${expectedSorin} sōrin bonus). ` +
+      `${gained[0] === expectedIsland + 2 * perWorker + expectedSorin ? 'The 3 workers on the festival island itself are missing from the Firefly Bonus.' : ''}`
   );
   assert.strictEqual(gained[1], vp, `P1 gained ${gained[1]} VP, expected ${vp} (1 worker at the tile rate)`);
+});
+
+// ===========================================================================
+// SŌRIN BONUS (Dean, 7 August 2026) — the caller of a festival takes a bonus
+// that falls with every festival the TABLE holds: 10 / 8 / 6 / 5 / 4 / 3 / 2 /
+// 1 / 0, one shared ladder at every player count.
+//
+// Three separate things have to hold and each has its own way of going wrong:
+// the ladder's shape, that it steps per-TABLE rather than per-player, and that
+// running off the end pays 0 rather than crashing or wrapping.
+// ===========================================================================
+
+check('SB1', 'the Sōrin Bonus ladder is 10/8/6/5/4/3/2/1/0 and pays 0 past the end', () => {
+  assert.deepStrictEqual(
+    rules.FESTIVAL.sorinBonusLadder,
+    [10, 8, 6, 5, 4, 3, 2, 1, 0],
+    'the Sōrin Bonus ladder drifted from the 7 August 2026 ruling'
+  );
+
+  const ladder = rules.FESTIVAL.sorinBonusLadder;
+  for (let i = 0; i < ladder.length; i++) {
+    assert.strictEqual(
+      rules.festivalSorinBonus(i), ladder[i],
+      `festivalSorinBonus(${i}) disagrees with the ladder it is meant to read`
+    );
+  }
+
+  // A 6-player game holds up to 15 festivals against a 9-rung ladder, so the
+  // tail is reached in real play — it must be a flat 0, not undefined (which
+  // would poison a score with NaN) and not a wrap back to 10.
+  for (const past of [ladder.length, ladder.length + 1, 20, 100]) {
+    assert.strictEqual(
+      rules.festivalSorinBonus(past), 0,
+      `festival ${past + 1} paid a bonus; past the ladder every festival pays 0`
+    );
+  }
+});
+
+check('SB2', 'the Sōrin Bonus steps down per TABLE, not per player, and only pays the caller', () => {
+  const gs = newGame(2);
+  clearWorkers(gs);
+  const ladder = rules.FESTIVAL.sorinBonusLadder;
+
+  // Two festivals on two different islands, called by DIFFERENT players. If the
+  // ladder were per player, P1's festival would pay the top rung again.
+  const targets = gs.board.connections
+    .filter(c => !isStarter(gs, c.to))
+    .filter((c, i, all) => all.findIndex(o => o.to === c.to) === i)
+    .slice(0, 2);
+  assert.ok(targets.length === 2, 'harness bug: need 2 distinct non-starter festival islands');
+
+  const gained = [];
+  for (let n = 0; n < 2; n++) {
+    const caller = n;                      // P0 calls the first, P1 the second
+    const island = targets[n].to;
+    setTile(gs, island, { size: 'small', vp: 2 });
+    setWorkers(gs, island, { [caller]: 1 });
+    setFloors(gs, island, caller, 1);
+    addBridge(gs, targets[n].id, caller);
+    beginTurn(gs, caller);
+
+    const before = scores(gs);
+    holdFestival(gs, island);
+    gained.push(delta(before, scores(gs)));
+  }
+
+  // Everything except the bonus is identical between the two festivals (1 worker
+  // + 1 floor + 1 bridge at 2 VP, and 1 worker of firefly), so the whole of the
+  // difference in the callers' takes is the ladder stepping down.
+  const step = ladder[0] - ladder[1];
+  assert.strictEqual(
+    gained[0][0] - gained[1][1], step,
+    `the second festival's caller took ${gained[1][1]} against the first's ${gained[0][0]}; ` +
+      `the ladder should have cost them ${step} VP. A per-player ladder would show 0 here.`
+  );
+
+  // And the non-caller takes none of it either time.
+  assert.strictEqual(gained[0][1], 0, 'a player who did not call the festival was paid a Sōrin Bonus');
+
+  assert.strictEqual(gs.festivalsHeld, 2, `festivalsHeld is ${gs.festivalsHeld} after 2 festivals`);
 });
 
 // ===========================================================================
@@ -1516,8 +1811,8 @@ check('BAL-4', 'every island tile scores exactly its size\'s vpPerPiece (flat 1 
     }
   }
   assert.strictEqual(
-    rules.FESTIVAL.fireflyBonusPerWorker, 2,
-    'the Firefly Bonus drifted from the BAL-23 rate of 2 VP per worker'
+    rules.FESTIVAL.fireflyBonusPerWorker, 1,
+    'the Firefly Bonus drifted from the BAL-31 rate of 1 VP per worker'
   );
 });
 
@@ -1557,6 +1852,64 @@ check('B5', 'the Sorin supply is 6/8/10/12/15 for 2/3/4/5/6 players', () => {
     if (gs.sorinSupply !== want) wrong.push(`${count}p: ${gs.sorinSupply} (want ${want})`);
   }
   assert.strictEqual(wrong.length, 0, `wrong Sorin supply — ${wrong.join(', ')}`);
+});
+
+// ===========================================================================
+// BAL-28 — seat compensation is EXACTLY ONE currency, chosen by board side.
+// 12-island (1 starter, 2-3p) pays in workers and flat coins; 18-island
+// (2 starters, 4-6p) pays in coins and flat workers. Both at once would double
+// the dose, and the measurement says either one alone is already enough to
+// overshoot if it is mistuned.
+// ===========================================================================
+
+check('BAL-28', 'seat compensation is coins OR workers, never both, never neither', () => {
+  const { coins, coinsPerSeatStep } = rules.STARTING_RESOURCES;
+
+  assert.ok(
+    coinsPerSeatStep > 0,
+    `coinsPerSeatStep is ${coinsPerSeatStep} — BAL-28 needs a positive step or the 18-island board has no seat compensation at all`
+  );
+
+  for (const playerCount of [2, 3, 4, 5, 6]) {
+    const gs = newGame(playerCount);
+    const purses = gs.players.map(p => p.coins);
+    const onBoard = gs.players.map((unused, i) =>
+      Object.values(gs.islands)
+        .reduce((n, isl) => n + ((isl.workers && isl.workers[i]) || 0), 0));
+
+    const coinsRamp = purses.some(c => c !== purses[0]);
+    const workersRamp = onBoard.some(w => w !== onBoard[0]);
+
+    assert.ok(
+      coinsRamp !== workersRamp,
+      `${playerCount}p: seat compensation is ${coinsRamp && workersRamp ? 'BOTH coins and workers' : 'NEITHER coins nor workers'} ` +
+        `(purses ${purses.join('/')}, workers on board ${onBoard.join('/')})`
+    );
+
+    // Whichever currency is in play must rise monotonically with seat index —
+    // compensation that is not monotonic is not compensation.
+    const ramp = coinsRamp ? purses : onBoard;
+    for (let i = 1; i < ramp.length; i++) {
+      assert.ok(
+        ramp[i] > ramp[i - 1],
+        `${playerCount}p: seat ${i} is not compensated above seat ${i - 1} (${ramp.join('/')})`
+      );
+    }
+
+    if (coinsRamp) {
+      // The big board: the step is exactly coinsPerSeatStep off the base purse.
+      const want = gs.players.map((unused, i) => coins + i * coinsPerSeatStep);
+      assert.deepStrictEqual(
+        purses, want,
+        `${playerCount}p: coin ladder is ${purses.join('/')}, expected ${want.join('/')}`
+      );
+      // ...and every player still owns the same 12 workers.
+      assert.ok(
+        onBoard.every(w => w === onBoard[0]),
+        `${playerCount}p: the coin board also ramped workers (${onBoard.join('/')}) — that is a double dose`
+      );
+    }
+  }
 });
 
 // ===========================================================================
@@ -1718,10 +2071,15 @@ check('B7', 'a chain scores exactly what its own board\'s table prints', () => {
       const before = scores(gs);
       calculateFinalScores(gs);
       const gained = delta(before, scores(gs))[0];
-      const expected = tableBonus + 15;   // table bonus + the +15 for the overall longest
+      // BAL-30: the board's table IS the whole payment. The +15 that used to be
+      // added here, for holding the largest group of all, is deleted.
+      const expected = tableBonus;
       if (gained !== expected) {
         problems.push(
-          `${gs.board.name}: a ${chainIslands}-island chain scored ${gained} (table ${gained - 15}), expected ${expected} (table ${tableBonus})`
+          `${gs.board.name}: a ${chainIslands}-island chain scored ${gained}, expected ${expected}` +
+          (gained === expected + 15
+            ? ` — exactly 15 too many, so the BAL-30 deletion of the "largest group of all" bonus has been reverted`
+            : '')
         );
       }
     }
@@ -1857,16 +2215,23 @@ check('B9b', 'final scoring records the per-player chain detail', () => {
   const path = findIslandPath(gs, 6);
   for (const cid of path.connectionIds) addBridge(gs, cid, 0);
 
+  const scoreBefore = gs.players.map(p => p.score);
   calculateFinalScores(gs);
 
   for (const player of gs.players) {
     const detail = player.endGame;
     assert.ok(detail, `player ${player.name} has no endGame detail after final scoring`);
-    // BAL-13 removed a fourth field, an end-game VP penalty, with the §7.3 side
-    // action that charged it — see R2f. These three are the whole breakdown now.
-    for (const key of ['chainLength', 'chainBonus', 'longestChainBonus']) {
+    // BAL-13 removed an end-game VP penalty with the §7.3 side action that
+    // charged it — see R2f. BAL-30 then removed `longestChainBonus`, the +15 for
+    // the largest group of all. These two are the whole breakdown now.
+    for (const key of ['chainLength', 'chainBonus']) {
       assert.strictEqual(typeof detail[key], 'number', `${player.name}.endGame.${key} is not a number`);
     }
+    assert.strictEqual(
+      detail.longestChainBonus, undefined,
+      `${player.name}.endGame still carries longestChainBonus — BAL-30 deleted the ` +
+        `+15 for the largest group of all, so the field should not be written at all`
+    );
   }
   assert.strictEqual(gs.players[0].endGame.chainLength, 6, "P0's recorded chain length is wrong");
   // What is under test is that the breakdown is RECORDED, not what the ladder
@@ -1878,7 +2243,14 @@ check('B9b', 'final scoring records the per-player chain detail', () => {
     expectedBonus,
     `a 6-island chain recorded ${gs.players[0].endGame.chainBonus} VP but the board's table pays ${expectedBonus}`
   );
-  assert.strictEqual(gs.players[0].endGame.longestChainBonus, 15, 'P0 has the only chain and should hold the +15');
+  // BAL-30: P0 holds the ONLY group on the board and still scores nothing beyond
+  // the ladder. Being the biggest is worth nothing in itself any more.
+  assert.strictEqual(
+    gs.players[0].score - scoreBefore[0], expectedBonus,
+    `P0 holds the only island group on the board and gained ` +
+      `${gs.players[0].score - scoreBefore[0]} VP, but the ladder pays ${expectedBonus} — ` +
+      `end-game island scoring must depend only on a player's own network (BAL-30)`
+  );
 });
 
 /**

@@ -826,7 +826,8 @@ function onPlayerAction(actionOrType) {
         enterMainActionMode(action.type);
         return;
 
-      // BAL-19: nothing to select, so no mode — it applies immediately.
+      // BAL-29: a SIDE action, but unlike the other three there is nothing to
+      // select, so it applies immediately rather than opening a panel.
       case 'prosperity':
         handleProsperity();
         return;
@@ -1103,29 +1104,44 @@ function handleClaimPrivateGoal(goalIndex) {
 // ---------------------------------------------------------------------------
 
 /**
- * Take PROSPERITY.coins and nothing else with your main action.
+ * Place a Lucky Fish on the Prosperity area and take PROSPERITY.coins (BAL-29).
  *
- * The rescue valve, and the only action in the game that is never unavailable —
- * which is the whole point: it is what a player with no money and no legal build
- * does instead of sitting there. It replaced BAL-17's "bin a private goal", which
- * could run out of cards exactly when it was needed.
+ * The rescue valve: what a player with no money and no legal build does instead
+ * of sitting there. It replaced BAL-17's "bin a private goal", which could run
+ * out of cards exactly when it was needed.
  *
- * Unlike every other main action there is nothing to pick, so it applies at once
- * with no mode. It still confirms, because it spends the turn's main action and a
- * player who clicks it expecting free money would be giving up a Festival — but
- * the dialog is one line. Dean, 26 July 2026: the side action surviving is the
- * DEFAULT for every main action, so spelling it out here implied the opposite.
+ * BAL-29 moved it off the main action and onto the SIDE action, so the guards
+ * here are the side-action slot and fish in hand. `mainActionDone` is NOT a
+ * reason to refuse it — a player who has already built may still take the money.
+ *
+ * There is nothing to pick, so it applies at once with no mode, unlike the other
+ * side actions. It confirms because it spends the turn's one side action AND a
+ * fish, and the dialog names both — a player clicking for "free money" is giving
+ * up a goal card and one Palace action until the next festival.
  */
 function handleProsperity() {
   const player = gameState.players[gameState.currentPlayerIndex];
 
-  if (gameState.turnState.mainActionDone) {
-    logEvent('ui', 'Prosperity refused: main action already taken');
-    alert('You have already taken your main action this turn.');
+  if (gameState.turnState.sideActionDone) {
+    logEvent('ui', 'Prosperity refused: side action already taken');
+    alert('You have already taken your side action this turn.');
     return;
   }
 
-  if (!confirm(`Take ${PROSPERITY.coins} coins?`)) {
+  if ((player.fish || 0) < PROSPERITY.fishCost) {
+    logEvent('ui', 'Prosperity refused: no Lucky Fish in hand');
+    alert('You have no Lucky Fish left. They come back at a festival held where you have a worker.');
+    return;
+  }
+
+  const fishAfter = (player.fish || 0) - PROSPERITY.fishCost;
+  if (!confirm(
+    `Place a Lucky Fish on the Prosperity area and take ${PROSPERITY.coins} coins?\n\n`
+    + 'This is your SIDE ACTION for the turn, so you could not also claim a goal '
+    + `or use the Palace. Your main action is unaffected.\n\n`
+    + `You will have ${fishAfter} fish left `
+    + '(they all return at a festival held where you have a worker).'
+  )) {
     return;
   }
 

@@ -536,15 +536,22 @@ const PLAYER_METRICS = {
   // makes it correct rather than lucky if the fish count ever varies again.
   //
   // `fishMax` is absent on a hand-built or pre-BAL-13 state, so it falls back to
-  // the standing invariant `fish + fishPlaced` — every fish a player owns is
-  // either in their supply or in the Palace — rather than importing a constant.
+  // the standing invariant that every fish a player owns is somewhere countable.
+  // BAL-29 added a third place for one to be — the Prosperity area — so the
+  // fallback is `fish + fishPlaced + fishProsperity`. Leaving the new term out
+  // would shrink the denominator for a player who had spent fish on Prosperity
+  // and hand them this goal on two Palace fish instead of three.
+  //
+  // The numerator stays `fishPlaced` alone: the card says "all of your fish in
+  // THE PALACE", and BAL-29 keeps the two areas on separate counters precisely
+  // so that Prosperity never satisfies it.
   allFishInPalace(gameState, playerId) {
     const player = (gameState.players || []).find(p => samePlayer(p.id, playerId));
     if (!player) return 0;
     const placed = player.fishPlaced || 0;
     const max = typeof player.fishMax === 'number'
       ? player.fishMax
-      : (player.fish || 0) + placed;
+      : (player.fish || 0) + placed + (player.fishProsperity || 0);
     if (max <= 0) return 0;
     return placed >= max ? 1 : 0;
   },

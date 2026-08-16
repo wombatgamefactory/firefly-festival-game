@@ -7,22 +7,45 @@ export const PLAYER_COLORS = ['red', 'blue', 'green', 'yellow', 'purple', 'orang
 
 // Starting resources (from user input)
 export const STARTING_RESOURCES = {
-  // BAL-1 was a turn-order compensation — 4 coins for the first player, one
-  // more for each later seat — and it is REVERTED (Dean, 26 July 2026). The
-  // gradient it corrected for (P0 42% / P1 25% / P2 20% / P3 13% over 60
-  // 4-player games) was measured before the bots could use either side action
-  // in §7.3-§7.4. Completing that AI, and BAL-4a cutting the value of grabbing
-  // the best island first, removed the gradient on their own: isolated on the
-  // current build, flat coins give 30 / 28 / 20 / 22 while the ladder gave
-  // 10 / 28 / 32 / 30 — it inverted turn order rather than levelling it.
+  // BAL-1 was a turn-order compensation — 4 coins for the first player, one more
+  // for each later seat — and it was REVERTED on 26 July 2026 for inverting turn
+  // order rather than levelling it (the ladder measured 10 / 28 / 32 / 30).
+  //
+  // BAL-28 (7 August 2026) brings it back at a bigger step, on the big board
+  // only. The reversion was not wrong at the time; the economy moved under it.
+  // Winning scores have inflated from ~150 to ~240, so the same coin buys far
+  // less than it did — the note left on `--probe-seat` in sim.mjs put it exactly
+  // right: "3 extra coins buy more when a festival is worth 19 VP than when it
+  // is worth 43." A step of 1 now UNDER-corrects (4p: 27/26/26/21).
   coins: 5,
   /**
-   * Extra starting coins per seat position after the first. Zero = every player
-   * starts with the same purse. Kept as a hook because turn-order compensation
-   * may be wanted again once there is human playtest data; createGame() already
-   * reads it, and a step of 0 is a no-op.
+   * Extra starting coins per seat position after the first, so seat i starts
+   * with `coins + i * coinsPerSeatStep`.
+   *
+   * BAL-28: **2**, and it applies ONLY on a board with more than one starter
+   * island — the 18-island board, so 4-6 players. The 12-island board is
+   * compensated in workers instead (`startWorkersFirstSeat`) and the two are
+   * never combined; createGame() enforces that, not this file.
+   *
+   * Measured 7 Aug 2026, 3,000 jittered games per arm, worst seat deviation
+   * against a 3.0pp noise floor:
+   *
+   *   4 players   flat 7.5pp  ->  +1: 4.2pp  ->  **+2: 1.5pp**  ->  +3: 5.2pp
+   *   5 players   flat 9.7pp  ->                 **+2: 2.7pp**
+   *   6 players   flat 7.6pp  ->                 **+2: 3.4pp** (gradient -0.9pp)
+   *
+   * 2 is the floor of the curve at every count on that board. Do not raise it
+   * without re-measuring: it is tuned against an inflated score economy, and
+   * fixing that inflation will make each coin worth more again.
    */
-  coinsPerSeatStep: 0,
+  coinsPerSeatStep: 2,
+  /**
+   * Force the seat COIN ladder on even where the board would use workers.
+   * Default false. A probe hook for `--probe-coinstep`, which would otherwise
+   * silently do nothing on the 12-island board — a wrong measurement rather than
+   * a noisy one. Never true in a committed build.
+   */
+  forceSeatCoins: false,
   /**
    * Lucky Fish each player starts with. `player.fishMax` is seeded from it and a
    * festival refills to `fishMax` rather than to this constant.
@@ -31,6 +54,12 @@ export const STARTING_RESOURCES = {
    * permanently equal to this number — see the note on `fishMax` in createGame()
    * for why the indirection is kept anyway. Read `player.fishMax` for "how many
    * fish does this player own"; this is only ever the setup value.
+   *
+   * BAL-29 gave this number a second job. A fish now buys EITHER a main action
+   * at the Palace or 3 coins at the Prosperity area, so this is also the cap on
+   * how many times a player can take Prosperity between festivals — which is the
+   * whole of the end-game guarantee in PROSPERITY below. Changing it changes
+   * both the fish economy and how hard the game is to stall.
    */
   fish: 3,
   workerOnBoard: 4,     // spread evenly across the starter island(s)
@@ -51,6 +80,16 @@ export const STARTING_RESOURCES = {
    * One step of compensation was not enough; the progression is.
    */
   startWorkersFirstSeat: 3,
+  /**
+   * Force the seat worker progression on even when the board has more than one
+   * starter island. Default false, which leaves the 18-island board on flat
+   * `workerOnBoard` — see the dilution note in createGame().
+   *
+   * A hook so `--probe-forceworkers` can measure the progression at 4+ players
+   * without editing this file, in the same spirit as `coinsPerSeatStep`. Never
+   * set true in a committed build without the measurement to justify it.
+   */
+  forceSeatProgression: false,
   workersInSupply: 8,   // remaining workers in personal supply (12 total)
   pagodaFloors: 12,     // in personal supply (R6 -- was 20; §2 "Per player")
   bridgeTokens: 20,     // in personal supply
@@ -94,20 +133,44 @@ export const GAME_PHASES = {
 };
 
 // Main actions
+//
+// BAL-29 took PROSPERITY back out of this list. It is a SIDE action now, not a
+// main one — see SIDE_ACTIONS below and prosperity() in game.js. Anything that
+// wants "the four things a turn's main action can be", or "what a Lucky Fish may
+// buy", can read this object directly again, which was true before BAL-19 and is
+// true once more.
 export const MAIN_ACTIONS = {
   BUILD_BRIDGE: 'bridge',
   BUILD_PAGODA: 'pagoda',
   HOLD_FESTIVAL: 'festival',
   MOVE_3: 'move3',
-  // BAL-19 (§5.5): take PROSPERITY.coins and nothing else with your main
-  // action. The side action is untouched — see prosperity() in game.js.
-  PROSPERITY: 'prosperity',
 };
 
-// Side actions
+/**
+ * Side actions — a turn allows AT MOST ONE of these, on top of the main action.
+ *
+ * BAL-29 added PROSPERITY. Read the rulebook's way and there are still only
+ * three side actions, because Prosperity is the Lucky Fish's SECOND DESTINATION
+ * rather than a fourth thing you can do:
+ *
+ *   Complete a goal
+ *   Use a Lucky Fish  ->  the PALACE           pay 3/4/5 coins, take a main action
+ *                     ->  the PROSPERITY AREA  pay nothing, take PROSPERITY.coins
+ *
+ * The engine keeps them as separate entries because they are separate calls with
+ * separate arguments — spendLuckyFish() takes the main action it is buying,
+ * prosperity() takes nothing — and because getValidActions() has to be able to
+ * offer one without the other (a player who cannot afford the Palace rung can
+ * still reach the Prosperity area, which is the entire point of the rule).
+ *
+ * What matters is that BOTH spend the one side action, so nothing may gate
+ * Prosperity on `mainActionDone` and everything must gate it on
+ * `sideActionDone`.
+ */
 export const SIDE_ACTIONS = {
   COMPLETE_GOAL: 'goal',
   LUCKY_FISH: 'fish',
+  PROSPERITY: 'prosperity',
 };
 
 /**
@@ -158,26 +221,90 @@ export const ISLAND_SIZES = {
 export const LUCKY_FISH_COSTS = [3, 4, 5];
 
 /**
- * BAL-19 (Dean, 26 July 2026): TAKE COINS (§5.5) — the fifth Main Action.
+ * PROSPERITY (§5.5) — a SIDE action, taken by placing a Lucky Fish.
  *
- * As your MAIN ACTION, take this many coins and do nothing else with it. Your
- * SIDE ACTION is unaffected: you may still complete a goal or spend a Lucky Fish
- * in the same turn, exactly as normal.
+ * BAL-29 (Dean, 8 August 2026) rewrote how this is paid for. Place one of your
+ * Lucky Fish on the board's PROSPERITY AREA and take `coins`. It is a SIDE
+ * action — the same slot as claiming a goal — so a player takes it INSTEAD OF a
+ * goal, not as well as one, and at most once a turn by construction.
  *
- * This replaces BAL-17's "discard a private goal for £3", which is deleted. That
+ * The Lucky Fish now has two destinations, and both cost the same side action:
+ *
+ *   THE PALACE            pay 3/4/5 coins  -> one main action
+ *   THE PROSPERITY AREA   pay nothing      -> `coins` coins
+ *
+ * Fish return from both areas together, in full, at any festival held where the
+ * player has a worker (see holdFestival()). Nothing is destroyed. The price
+ * ladder in LUCKY_FISH_COSTS counts PALACE fish only — `player.fishPlaced` —
+ * so Prosperity never makes the next Palace fish dearer, and never satisfies
+ * private goal #28 Fishy ("all of your fish in the Palace"). The Prosperity area
+ * has its own counter, `player.fishProsperity`.
+ *
+ * WHY IT MOVED OFF THE MAIN ACTION. As a main action Prosperity was unlimited,
+ * always legal and never blocked, so nothing in the rules structurally
+ * guaranteed the game ends — a table could take it forever and advance none of
+ * the three end triggers. The only defence was that stalling loses (3 coins is
+ * 0 VP), which is an argument about incentives rather than a property of the
+ * game. Paying with a fish replaces the argument with arithmetic: a player
+ * cannot take Prosperity more than `STARTING_RESOURCES.fish` times without a
+ * festival happening, and a festival spends a Sōrin, which IS the end-game
+ * clock. Stalling now requires advancing the clock.
+ *
+ * WHY IT COSTS THE SIDE ACTION, measured 8 Aug 2026 over 200 games per arm at
+ * 2 / 3 / 4 players (tests/tmp/bal29-prosperity-fish.mjs). A version costing NO
+ * slot at all was tried first, on the theory that the fish was price enough. It
+ * is not, and the fish is a weaker price than it looks: a fish's only other use
+ * is the Palace, which costs the side action AND 3-5 coins, so a free Prosperity
+ * is never the worse option and stops being a decision. Peak coins in play, at
+ * four players:
+ *
+ *   no slot cost   158       <- against a 96-value coin supply. Unpayable.
+ *   one per turn    59
+ *   SIDE ACTION     32       <- exactly BAL-28's measured figure, and exactly
+ *                               the setup deal
+ *
+ * Under the free version END COINS EQUALLED PEAK COINS: the money was taken and
+ * never spent, which is a pile rather than an economy. Take-rate fell from
+ * 0.46-0.60 of all turns to 0.17-0.23 once declining it bought something. This
+ * is the same failure that killed the Crow and BAL-17's goal bin — a free coin
+ * faucet becomes upkeep — and it showed up in the purse rather than in the
+ * take-rate, which is why it needed measuring rather than reasoning about.
+ *
+ * All three arms ended 100% of 1,800 games, so the end-game guarantee above is
+ * carried by the FISH and is independent of the slot cost. The two levers are
+ * orthogonal: tune the economy here without touching what BAL-29 fixed.
+ *
+ * STILL NOT MEASURED: 5 and 6 players, where the coin supply is tightest; and
+ * whether the valve is still in reach of the player who needs it, since fish
+ * return only if you have a worker on a festival island and a trailing player is
+ * least likely to be there. If that bites in a human game, the fix is to let
+ * PROSPERITY fish return at ANY festival while Palace fish keep needing a worker
+ * present.
+ *
+ * ------------------------------------------------------------------------
+ * BAL-19 (Dean, 26 July 2026), which introduced this rule as the fifth MAIN
+ * action. The reasoning below is why Prosperity exists at all and still stands;
+ * only the way it is paid for has changed.
+ *
+ * It replaced BAL-17's "discard a private goal for £3", which is deleted. That
  * rule worked as an economy fix — destitution halved — but it turned the private
  * goal deck into a coin faucet: four cards were binned for every one completed,
  * 64% of bins happened in the first quarter of the game, and private goals fell
  * to 4.8% of all VP. It was the standard opening, not a rescue.
  *
- * Two properties this has and the bin did not:
+ * Two properties this had and the bin did not, and BAL-29 keeps one of each:
  *
- *   - it COSTS THE WHOLE MAIN ACTION, so there is a real price. The bin was free,
- *     which is precisely why every player took it on turn one.
- *   - it is INFINITE. The bin could run dry — an empty hand plus an empty purse
+ *   - it COST THE WHOLE MAIN ACTION, so there was a real price. The bin was free,
+ *     which is precisely why every player took it on turn one. BAL-29 charges
+ *     the SIDE action instead — a smaller price, but a real one, and the
+ *     measurement above is what settled that a real price was still needed.
+ *   - it was INFINITE. The bin could run dry — an empty hand plus an empty purse
  *     on 10.4% of two-player turns — and a dry valve is why roughly 1% of games
  *     could not reach an end trigger at all. Measured over 1,400 games with this
- *     rule instead: zero unfinished games, at every price tested.
+ *     rule instead: zero unfinished games, at every price tested. BAL-29 makes
+ *     the valve FINITE again (3 fish, refilled only at a festival), which is the
+ *     number that was most at risk — and it held: zero unfinished games in
+ *     1,800, at every player count, in every arm.
  *
  * The deck goes back to being quests: private goal completions measured
  * 1.12 -> 2.79 per player at 2p and 0.92 -> 2.36 at 3p, which is HIGHER than
@@ -197,6 +324,29 @@ export const LUCKY_FISH_COSTS = [3, 4, 5];
 export const PROSPERITY = {
   /** Flat payout, taken by everyone regardless of position. */
   coins: 3,
+  /**
+   * BAL-29: how many Lucky Fish one Prosperity costs. This is the whole of the
+   * rule's price and the whole of its throttle — a player may take Prosperity
+   * `floor(fish / fishCost)` times before a festival has to happen to refill
+   * them, and that bound is the structural end-game guarantee described above.
+   *
+   * Probe-able for the same reason `coins` is: raising it to 2 is the cheapest
+   * available nerf if the free action turns out to be taken every turn, and it
+   * can be A/B'd without touching game.js.
+   */
+  fishCost: 1,
+  /**
+   * PROBE, off by default: make Prosperity a free action costing no slot at all.
+   *
+   * This was tried as the adopted rule and REJECTED on measurement — see the
+   * peak-coin table above. It is kept as a switch rather than deleted because it
+   * is the arm every future re-measurement has to compare against, and because
+   * the last time this project deleted a rejected variant instead of leaving it
+   * probe-able (GOAL_DISCARD_COINS) it cost a round of work to rebuild.
+   *
+   * Never true in a committed build.
+   */
+  freeAction: false,
   /**
    * RAMP: extra coins per island where this player owns the TOP floor of the
    * pagoda. Zero = the flat rule that was measured and adopted.
@@ -229,7 +379,28 @@ export const MAX_BRIDGES_PER_CONNECTION = 3;
 
 // Festival scoring
 export const FESTIVAL = {
-  // BAL-23 (Dean, 26 July 2026): back to 2 VP per worker, reversing BAL-4.
+  // BAL-31 (Dean, 16 August 2026): DOWN TO 1 VP per worker, halving BAL-23.
+  //
+  // Observed in play, not in the simulator: in the FIRST FEW ROUNDS at HIGH
+  // PLAYER COUNTS the bonus pays an enormous, unearnable lead to whoever calls
+  // the game's first festival. The bonus counts every worker of EVERY owner on
+  // the festival island and one bridge out, so it scales with the number of
+  // players at the table while the caller's own investment does not. On the
+  // 18-island side that is 4 starting workers per player - 24 on the board at
+  // six players - all of them clustered on the starter islands before anyone has
+  // spread out. An early seat calls on a crowded island and banks a payout no
+  // later festival can match, on top of the 10 VP top rung of the Sōrin Bonus
+  // (which is also front-loaded, and which did not exist when BAL-23 was set).
+  //
+  // At 1 the bonus still does the job BAL-23 gave it - it is still the only part
+  // of a festival that belongs exclusively to the caller, so calling is still
+  // worth more than being invited - but the first-mover spike is halved.
+  //
+  // NOT SIMULATED. Re-measure with `tests/tmp/sim.mjs --probe-firefly=2` for the
+  // control arm, at 4 / 5 / 6 players especially; the figures BAL-23 quotes below
+  // are all 2-player and predate the Sōrin Bonus.
+  //
+  // ---- BAL-23 (Dean, 26 July 2026), SUPERSEDED: 2 VP per worker ----
   //
   // BAL-4 halved it because the bonus is FLAT — it does not scale with the island
   // tile — so at 2 it would have grown to ~40% of all festival VP once the tile
@@ -252,27 +423,69 @@ export const FESTIVAL = {
   // they are capped by the Sorin supply, not by their reward. It changes WHICH
   // island is worth calling on — a flat bonus lifts a small-island festival 46%
   // against a large one's 17%.
-  fireflyBonusPerWorker: 2,  // 2 VP per adjacent worker
+  fireflyBonusPerWorker: 1,  // BAL-31: 1 VP per adjacent worker (was 2)
+
+  /**
+   * SŌRIN BONUS (Dean, 7 August 2026) — a declining VP bonus paid to the player
+   * who CALLS a festival, on top of everything else the festival pays.
+   *
+   * One shared track for the whole table, indexed by how many festivals the GAME
+   * has already held: the 1st festival of the game pays its caller 10, the 2nd
+   * pays 8, and so on. Not per player — a player's third festival pays whatever
+   * rung the table has reached, not the third rung.
+   *
+   * Past the end of the ladder the bonus is 0, which is why the array ends in an
+   * explicit 0 rather than simply stopping: the last rung is a rule ("the 9th
+   * festival onwards pays nothing"), not an accident of array length, and the
+   * ladder is displayed to the player.
+   *
+   * The same ladder is used at EVERY player count. Player count changes only how
+   * far down it a game gets, because SORIN_BY_PLAYER_COUNT sets how many
+   * festivals exist: 2p reaches rung 6 (3 VP), 3p reaches rung 8 (1 VP), and
+   * 4-6p run off the end into the zeroes.
+   *
+   * Lives inside FESTIVAL rather than as its own `const` so `sim.mjs` can
+   * re-price it at runtime — the same trap GOAL_DISCARD_COINS fell into as a
+   * bare number export. Read `FESTIVAL.sorinBonusLadder` through
+   * festivalSorinBonus(), never a copy.
+   */
+  sorinBonusLadder: [10, 8, 6, 5, 4, 3, 2, 1, 0],
 };
 
 /**
- * Flat bonus for holding the LARGEST island group of all, ties included (§9.9).
+ * The Sōrin Bonus the NEXT festival will pay its caller.
  *
- * An object rather than a bare number so `sim.mjs --probe-longest=N` can re-price
- * it at runtime and run both arms the same day. It was a `const` binding until
- * 26 July 2026, which meant each module bound the value at import and no probe
- * could reach it - the same trap GOAL_DISCARD_COINS fell into. Read
- * `LONGEST_CHAIN.bonus`, never a copy.
+ * @param {number} festivalsHeld  festivals already held this game (`gameState.festivalsHeld`)
+ * @returns {number} VP — 0 once the ladder is exhausted
  *
- * This is the one WINNER-TAKES-ALL term in end-game scoring: the reward ladder
- * beside it pays every player something, but this pays exactly one. That makes it
- * the first thing to look at for blowouts - measured, shrinking the LADDER makes
- * blowouts worse (42% -> 47%), because the ladder is what pays a trailing player.
+ * Exported because three places need the same number and a second implementation
+ * would drift: the engine awards it, the bot prices it, and the UI shows it.
  */
-export const LONGEST_CHAIN = { bonus: 15 };
+export function festivalSorinBonus(festivalsHeld) {
+  const ladder = FESTIVAL.sorinBonusLadder;
+  if (!Array.isArray(ladder) || ladder.length === 0) return 0;
+  const index = Math.max(0, Math.floor(festivalsHeld || 0));
+  return index < ladder.length ? ladder[index] : 0;
+}
 
-/** @deprecated read LONGEST_CHAIN.bonus - kept so old scratch harnesses import. */
-export const LONGEST_CHAIN_BONUS = LONGEST_CHAIN.bonus;
+/**
+ * BAL-30 (Dean, 8 August 2026): `LONGEST_CHAIN` is DELETED, and with it the flat
+ * +15 VP that went to whoever held the largest island group of all.
+ *
+ * End-game island scoring is now purely self-referential: each player looks their
+ * own largest group up in their own board side's ladder (`chainBonusTable` in
+ * boards.js) and scores that, full stop. No term in final scoring compares one
+ * player's network against another's.
+ *
+ * It was the one WINNER-TAKES-ALL term in the game's scoring - the ladder beside
+ * it pays every player something, this paid exactly one - and it is gone for that
+ * reason. The ladder is untouched: BAL-24 left it alone deliberately, and
+ * measurement has repeatedly shown that shrinking the LADDER makes blowouts
+ * WORSE (42% -> 47%), because the ladder is what pays a trailing player.
+ *
+ * There is deliberately no replacement constant and no zeroed stub. A constant
+ * pinned at 0 is a rule nobody can see; scoring.js simply no longer has the term.
+ */
 
 // Number of public goal stacks in play (§3.5 -- 4 of the 6 goal types are chosen)
 export const PUBLIC_GOAL_SLOTS = 4;
