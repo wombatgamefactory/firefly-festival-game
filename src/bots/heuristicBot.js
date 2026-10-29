@@ -36,11 +36,12 @@
  */
 
 import { getValidActions, getBridgeCells, getIslandPieceCounts,
-         prosperityPayout } from '../engine/game.js';
+         prosperityPayout, isRaceMode, getRaceGoalClaimBlock } from '../engine/game.js';
 import { getChainBonus, getIslandGroupSize } from '../engine/scoring.js';
-import { describeProgress } from '../engine/goal-conditions.js';
+import { describeProgress, checkGoalCondition } from '../engine/goal-conditions.js';
 import {
   FESTIVAL,
+  getRaceGoalPayouts,
   festivalSorinBonus,
   ISLAND_SIZES,
   PROSPERITY,
@@ -179,6 +180,8 @@ const MAIN_ACTION_TYPES = ['bridge', 'pagoda', 'festival', 'move3'];
 const SIDE_ACTION_TYPES = [
   'completePublicGoal',
   'completePrivateGoal',
+  // Race mode: claiming a race goal spends the same one side action.
+  'claimRaceGoal',
   'luckyFish',
   'spendLuckyFish',
   // BAL-29: Prosperity is the Lucky Fish's second destination and spends the
@@ -452,6 +455,9 @@ function evaluateAction(gameState, action, playerId) {
       break;
     case 'completePrivateGoal':
       result = scorePrivateGoal(gameState, action, playerId);
+      break;
+    case 'claimRaceGoal':
+      result = scoreRaceGoal(gameState, action, playerId);
       break;
     case 'luckyFish':
     case 'spendLuckyFish':
@@ -1024,6 +1030,213 @@ function scorePrivateGoal(gameState, action, playerId) {
   return { score: goal.vp || 0, action };
 }
 
+// ---------------------------------------------------------------------------
+// RACE GOALS (goalMode 'race') - claimRaceGoal, a side action
+// ---------------------------------------------------------------------------
+//
+// A race card pays the next free space (12 / 8 / 4 VP; 12 / 8 at two players)
+// and costs one of the claimant's workers PERMANENTLY (it sits on the card).
+// Each player claims each card at most once. Classic mode never reaches any of
+// this: getValidActions() emits no claimRaceGoal there, and every helper below
+// begins by checking isRaceMode().
+//
+// THE POLICY (decided by the designer):
+//
+//   WORKER cards (`canBeLost`) - claim the moment the bot qualifies. The thing
+//     they read (workers standing on islands) can be undone by the bot's own
+//     next Move 3, so a qualification is a window, not a possession.
+//
+//   PAGODA and BRIDGE cards (permanent: floors and bridges are never removed) -
+//     HOLD. The bot qualifies but keeps its worker and does not claim, until one
+//     of three things is true (see getRaceGoalHold):
+//       threatened   some opponent who has not claimed the card already meets it
+//                    or is one step short of it (current >= required - 1; for a
+//                    per-island card, islandsMeeting >= onIslands - 1);
+//       near the end estimateRemainingTurns() <= 2, plus one more turn for every
+//                    additional claimable held card (a turn has ONE side action,
+//                    so two held cards need two turns to cash); or one Sorin
+//                    left in the supply (one festival then starts the end);
+//       last space   only one payout space is left and a rival who has not
+//                    claimed is at least half way there (goalProgressFraction).
+//     While holding, scoreRaceGoal() returns null, which is how the bot skips an
+//     action. (A score below END_TURN_THRESHOLD would do the same, but null also
+//     keeps scoreAction() callers that rank without the threshold safe, and
+//     isHarmfulFreeAction() is a deliberate no-op - see above.)
+
+/** Ask goalPressure() to steer building towards unclaimed race cards. */
+const RACE_GOAL_PRESSURE = true;
+/** A worker spent on a card is gone for good. VP-equivalent, by personal supply. */
+const RACE_WORKER_COST_PLENTY = 0.5;   // 3 or more in supply: a recruit is easy
+const RACE_WORKER_COST_LOW = 1.0;      // 1-2 in supply
+const RACE_WORKER_COST_EMPTY = WORKER_VP; // 0: the worker comes off an island
+const RACE_SUPPLY_PLENTY = 3;
+/** Own turns left at or below which held permanent cards are cashed. */
+const RACE_NEAR_END_TURNS = 2;
+/** Sorin left at or below which a single festival can start the end: cash now. */
+const RACE_LAST_SORIN = 1;
+/** A rival this far along (0-1) makes the LAST payout space worth taking now. */
+const RACE_LAST_SPACE_RIVAL_PROGRESS = 0.5;
+/** Island choice: share of the card's payout lost by breaking a worker card we
+ *  already meet (it would have been claimed next turn) / one we are a step off. */
+const RACE_BREAK_MET_FRACTION = 0.6;
+const RACE_BREAK_NEAR_FRACTION = 0.3;
+/** Island choice: base cost of emptying a non-starter island of our presence,
+ *  and the extra when we also own a pagoda floor there (festival presence). */
+const RACE_PRESENCE_LOSS = 0.3;
+const RACE_FLOOR_PRESENCE_LOSS = 0.5;
+
+function hasClaimedRaceGoal(card, playerId) {
+  return card.claims.some(claim => String(claim.playerId) === String(playerId));
+}
+
+/**
+ * Is this player at, or one step short of, meeting the card? One step =
+ * a whole-player metric one short of the threshold, or a per-island metric one
+ * island short of the number of islands required.
+ */
+function isWithinOneStep(gameState, playerId, condition) {
+  const progress = describeProgress(gameState, playerId, condition);
+  if (progress.met) return true;
+  if ((progress.onIslands || 1) > 1) {
+    return (progress.islandsMeeting || 0) >= progress.onIslands - 1;
+  }
+  return typeof progress.required === 'number'
+    && (progress.current || 0) >= progress.required - 1;
+}
+
+/**
+ * Should the bot sit on a card it qualifies for? Exported for the measurement
+ * script (tests/race-bot-check.mjs), which counts holds with the SAME rule the
+ * scorer uses rather than a copy of it.
+ *
+ * Returns { hold: boolean, reason: string }. reason is 'worker-card' for a
+ * claim-now card, otherwise 'threatened' | 'near-end' | 'last-space' (claim) or
+ * 'holding' (hold).
+ */
+export function getRaceGoalHold(gameState, playerId, goalIndex) {
+  const card = isRaceMode(gameState) && (gameState.raceGoals || [])[goalIndex];
+  if (!card) return { hold: false, reason: 'no-card' };
+  if (card.canBeLost) return { hold: false, reason: 'worker-card' };
+
+  const payouts = getRaceGoalPayouts(gameState.players.length);
+  const rivals = gameState.players.filter(p =>
+    String(p.id) !== String(playerId) && !hasClaimedRaceGoal(card, p.id));
+
+  if (rivals.some(p => isWithinOneStep(gameState, p.id, card.condition))) {
+    return { hold: false, reason: 'threatened' };
+  }
+
+  // Own turns left, allowing one extra turn per other card waiting to be cashed.
+  const waiting = (gameState.raceGoals || []).filter((other, i) =>
+    !other.canBeLost && getRaceGoalClaimBlock(gameState, playerId, i) === null).length;
+  // The Sorin clock is the one estimateRemainingTurns() under-reads: at the last
+  // token it still says ~4 own turns (11 table turns per token), but ANY festival
+  // then fires the trigger and the game ends within a round - measured, holds
+  // were being left uncashed at the final whistle. One token left = near the end.
+  const triggerOneAction = (gameState.sorinSupply || 0) <= RACE_LAST_SORIN;
+  if (triggerOneAction
+      || estimateRemainingTurns(gameState) <= RACE_NEAR_END_TURNS + Math.max(0, waiting - 1)) {
+    return { hold: false, reason: 'near-end' };
+  }
+
+  if (payouts.length - card.claims.length <= 1
+      && rivals.some(p => goalProgressFraction(gameState, p.id, card.condition)
+                          >= RACE_LAST_SPACE_RIVAL_PROGRESS)) {
+    return { hold: false, reason: 'last-space' };
+  }
+
+  return { hold: true, reason: 'holding' };
+}
+
+/** Worker cost of a claim, by what is left in the personal supply. */
+function raceWorkerCost(player) {
+  const supply = player.workersInPersonalSupply || 0;
+  if (supply >= RACE_SUPPLY_PLENTY) return RACE_WORKER_COST_PLENTY;
+  if (supply > 0) return RACE_WORKER_COST_LOW;
+  return RACE_WORKER_COST_EMPTY;
+}
+
+/**
+ * What it costs to take the paid worker from THIS island (supply empty only).
+ * Starter islands are free to leave (no pagoda, no capacity to lose); a
+ * non-starter costs a little for the presence, more if the worker is the last one
+ * there and we own a floor on it, less the more of our workers share it. On top,
+ * any unclaimed worker-category race card we meet, or are a step off, is charged
+ * if the removal would undo it. The state is mutated and restored in `finally`,
+ * as prosperityValue() does.
+ */
+function raceIslandLoss(gameState, player, card, islandId) {
+  const island = gameState.islands[islandId];
+  const mine = island ? (island.workers[player.id] || 0) : 0;
+  if (mine < 1) return null;
+
+  let penalty = 0;
+  if (!island.isStarter) {
+    penalty += RACE_PRESENCE_LOSS / mine;
+    const ownsFloor = ((island.pagoda && island.pagoda.floors) || [])
+      .some(floor => String(floor.playerId) === String(player.id));
+    if (mine === 1 && ownsFloor) penalty += RACE_FLOOR_PRESENCE_LOSS;
+  }
+
+  const payouts = getRaceGoalPayouts(gameState.players.length);
+  const others = (gameState.raceGoals || []).filter(other =>
+    other !== card && other.canBeLost
+    && !hasClaimedRaceGoal(other, player.id) && other.claims.length < payouts.length);
+
+  const before = others.map(other => ({
+    other,
+    met: checkGoalCondition(gameState, player.id, other.condition),
+    near: isWithinOneStep(gameState, player.id, other.condition),
+  })).filter(entry => entry.near);
+
+  if (before.length > 0) {
+    island.workers[player.id] = mine - 1;
+    try {
+      for (const entry of before) {
+        const after = describeProgress(gameState, player.id, entry.other.condition);
+        const nextVP = payouts[entry.other.claims.length];
+        if (entry.met && !after.met) penalty += RACE_BREAK_MET_FRACTION * nextVP;
+        else if (!entry.met && !isWithinOneStep(gameState, player.id, entry.other.condition)) {
+          penalty += RACE_BREAK_NEAR_FRACTION * nextVP;
+        }
+      }
+    } finally {
+      island.workers[player.id] = mine;
+    }
+  }
+  return penalty;
+}
+
+/**
+ * Claim a race goal: the payout space it would take, less what the worker costs.
+ *
+ *   score = payout[next space] - raceWorkerCost(supply) - raceIslandLoss(island)
+ *
+ * The island term only exists once the supply is empty (getValidActions() then
+ * emits one variant per island, and each is scored separately so the cheapest
+ * island wins). Returns null while getRaceGoalHold() says to hold.
+ */
+function scoreRaceGoal(gameState, action, playerId) {
+  if (!isRaceMode(gameState)) return null;
+  const card = (gameState.raceGoals || [])[action.goalIndex];
+  const player = gameState.players[playerId];
+  if (!card || !player) return null;
+
+  const vp = getRaceGoalPayouts(gameState.players.length)[card.claims.length];
+  if (vp === undefined) return null;
+
+  if (getRaceGoalHold(gameState, playerId, action.goalIndex).hold) return null;
+
+  let penalty = 0;
+  if ((player.workersInPersonalSupply || 0) <= 0) {
+    if (action.fromIslandId === null || action.fromIslandId === undefined) return null;
+    penalty = raceIslandLoss(gameState, player, card, action.fromIslandId);
+    if (penalty === null) return null;
+  }
+
+  return { score: vp - raceWorkerCost(player) - penalty, action };
+}
+
 /**
  * TAKE COINS (BAL-19, §5.5) — the rescue valve, and the fifth main action.
  *
@@ -1385,7 +1598,13 @@ function estimateRemainingTurns(gameState) {
     (n, stack) => n + ((stack.cards && stack.cards.length) || 0),
     0
   );
-  const goalTurns = (cardsLeft * TURNS_PER_GOAL_CARD) / players;
+  // Race mode has no "all public goals claimed" end trigger and its
+  // publicGoalStacks is [] - counting 0 cards left would read as "the goals clock
+  // runs out next turn" and pin the estimate at 1 for the whole game. The goals
+  // clock simply does not exist there.
+  const goalTurns = isRaceMode(gameState)
+    ? Infinity
+    : (cardsLeft * TURNS_PER_GOAL_CARD) / players;
 
   return Math.max(1, Math.round(Math.min(floorTurns, sorinTurns, goalTurns)));
 }
@@ -1570,6 +1789,28 @@ function goalPressure(gameState, playerId, metric) {
 
     const gap = Math.max(1, (progress.required || 0) - (progress.current || 0));
     best = Math.max(best, card.vp / (gap + 1));
+  }
+
+  // Race mode: publicGoalStacks is [] so the loop above finds nothing. The
+  // equivalent pull is the next free payout space on each race card this player
+  // has not claimed yet. Same shape as the ladder cards, with the gap measured in
+  // islands for per-island conditions (the engine's `current` is the best single
+  // island there, which says nothing about how many more are needed).
+  if (RACE_GOAL_PRESSURE && isRaceMode(gameState)) {
+    const payouts = getRaceGoalPayouts(gameState.players.length);
+    for (const card of gameState.raceGoals || []) {
+      if (!card.condition || card.condition.metric !== metric) continue;
+      if (hasClaimedRaceGoal(card, playerId)) continue;
+      if (card.claims.length >= payouts.length) continue;
+
+      const progress = describeProgress(gameState, playerId, card.condition);
+      if (progress.met) continue;
+
+      const gap = (progress.onIslands || 1) > 1
+        ? Math.max(1, progress.onIslands - (progress.islandsMeeting || 0))
+        : Math.max(1, (progress.required || 0) - (progress.current || 0));
+      best = Math.max(best, payouts[card.claims.length] / (gap + 1));
+    }
   }
 
   return best;
