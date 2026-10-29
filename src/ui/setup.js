@@ -61,6 +61,17 @@ export function renderSetupScreen(container, onGameStart) {
             </label>
           </div>
 
+          <div class="ff-setup__section">
+            <label class="ff-setup__switch" for="raceGoals">
+              <input type="checkbox" id="raceGoals" class="ff-setup__switch-input" checked />
+              <span class="ff-setup__switch-track" aria-hidden="true"><span class="ff-setup__switch-thumb"></span></span>
+              <span class="ff-setup__switch-text">
+                <strong id="raceGoalsTitle">Race goals <em class="ff-setup__new-tag">new</em></strong>
+                <small id="raceGoalsHint"></small>
+              </span>
+            </label>
+          </div>
+
           <div class="ff-setup__actions">
             <button id="startButton" class="ff-setup__button">Start Game</button>
             <p class="ff-setup__hint">Set every player to a bot to watch a demo game.</p>
@@ -131,6 +142,23 @@ export function renderSetupScreen(container, onGameStart) {
   const playerSetup = container.querySelector('#playerSetup');
   const startButton = container.querySelector('#startButton');
   const randomiseWaterToggle = container.querySelector('#randomiseWaterRewards');
+  const raceGoalsToggle = container.querySelector('#raceGoals');
+  const raceGoalsTitle = container.querySelector('#raceGoalsTitle');
+  const raceGoalsHint = container.querySelector('#raceGoalsHint');
+
+  // The one control, two readings: the title and the helper text always say which
+  // mode is selected, so the switch never has to be decoded from its position.
+  function updateGoalModeText() {
+    const race = raceGoalsToggle.checked;
+    raceGoalsTitle.innerHTML = race
+      ? 'Race goals <em class="ff-setup__new-tag">new</em>'
+      : 'Classic goals';
+    raceGoalsHint.textContent = race
+      ? 'Race: 4 goals, first to claim scores most, claiming costs a worker.'
+      : 'Classic: 4 stacks of 6 goals, climbing in difficulty; claiming is free.';
+  }
+  raceGoalsToggle.addEventListener('change', updateGoalModeText);
+  updateGoalModeText();
 
   function getSelectedColors() {
     const selected = {};
@@ -276,6 +304,7 @@ export function renderSetupScreen(container, onGameStart) {
     // default; unchecking leaves rewards exactly where the board prints them.
     onGameStart(playerConfigs, {
       randomiseWaterRewards: !!randomiseWaterToggle?.checked,
+      goalMode: raceGoalsToggle?.checked ? 'race' : 'classic',
     });
   });
 }

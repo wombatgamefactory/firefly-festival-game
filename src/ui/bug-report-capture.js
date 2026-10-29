@@ -35,6 +35,7 @@ import {
   getBridgeLanes,
   countBridgesOnIsland,
   getIslandPieceCounts,
+  getRaceGoalClaimBlock,
 } from '../engine/game.js';
 import {
   ISLAND_SIZES,
@@ -410,6 +411,7 @@ function captureGame(state) {
 
   return {
     boardName: state.board ? state.board.name : null,
+    goalMode: state.goalMode || 'classic',
     playerCount: state.players.length,
     turnCount: state.turnCount,
     gamePhase: state.gamePhase,
@@ -862,8 +864,32 @@ function captureGoals(state, playerId) {
     }, `privateGoal:${index}`)
   );
 
+  // Race mode (goalMode 'race'): publicGoalStacks is [] and the four cards live
+  // in raceGoals, each with its claims, so a report from a race game is unreadable
+  // without them. `claimable` is the engine's own verdict for this player,
+  // ignoring whose turn it is.
+  const raceGoals = (state.raceGoals || []).map((card, index) =>
+    section(() => {
+      const progress = describeProgress(state, playerId, card.condition);
+      return {
+        index,
+        id: card.id,
+        name: card.name,
+        category: card.category,
+        text: card.text,
+        canBeLost: !!card.canBeLost,
+        claims: deepClone(card.claims || []),
+        met: !!progress.met,
+        progressText: describeGoalProgressText(progress, card.condition),
+        claimBlock: getRaceGoalClaimBlock(state, playerId, index),
+      };
+    }, `raceGoal:${index}`)
+  );
+
   return {
+    goalMode: state.goalMode || 'classic',
     publicStacks,
+    raceGoals,
     privateGoals,
     privateGoalsCompleted: deepClone(player.privateGoalsCompleted || []),
   };

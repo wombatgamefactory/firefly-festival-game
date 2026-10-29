@@ -11,6 +11,9 @@ import {
   holdFestival,
   move3,
   completePublicGoal,
+  claimRaceGoal,
+  isRaceMode,
+  getRaceGoalClaimBlock,
   completePrivateGoal,
   spendLuckyFish,
   prosperity,
@@ -162,6 +165,12 @@ function onGameStart(playerConfigs, options = {}) {
   logAction('gameStart', {
     board: gameState.board ? gameState.board.name : null,
     randomiseWaterRewards: !!options.randomiseWaterRewards,
+    // classic or race: the goals on the board are different pieces, so a report
+    // about a goal is unreadable without it.
+    goalMode: gameState.goalMode || 'classic',
+    raceGoals: isRaceMode(gameState)
+      ? gameState.raceGoals.map(card => ({ id: card.id, name: card.name }))
+      : undefined,
     playerCount: gameState.players.length,
     players: gameState.players.map(p => ({
       id: p.id,
@@ -361,6 +370,23 @@ function executeAction(gameState, action) {
       logAction('completePublicGoal', { stackIndex: action.stackIndex }, actor);
       break;
 
+    // Race mode (the bots' and the human's claim both arrive here or in
+    // handleClaimRaceGoal). The engine takes the worker from the supply, or from
+    // `fromIslandId` when the supply is empty.
+    case 'claimRaceGoal': {
+      const card = (gameState.raceGoals || [])[action.goalIndex];
+      const claim = claimRaceGoal(gameState, action.goalIndex, action.fromIslandId ?? null);
+      logAction('claimRaceGoal', {
+        goalIndex: action.goalIndex,
+        goalId: card ? card.id : null,
+        goalName: card ? card.name : null,
+        fromIslandId: action.fromIslandId ?? null,
+        vp: claim ? claim.vp : null,
+        space: claim ? claim.space : null,
+      }, actor);
+      break;
+    }
+
     case 'completePrivateGoal':
       completePrivateGoal(gameState, action.goalIndex);
       logAction('completePrivateGoal', { goalIndex: action.goalIndex }, actor);
@@ -515,6 +541,25 @@ function onPlayerAction(actionOrType) {
 
   if (action.type === 'claimPublicGoal') {
     handleClaimPublicGoal(action.stackIndex);
+    return;
+  }
+
+  if (action.type === 'claimRaceGoal') {
+    handleClaimRaceGoal(action.goalIndex, action.fromIslandId ?? null);
+    return;
+  }
+
+  // Race mode, empty supply: the card is chosen, the island the paying worker
+  // leaves is still to pick. Re-renders the panel in its island-choice state.
+  if (action.type === 'chooseRaceGoal') {
+    handleChooseRaceGoal(action.goalIndex);
+    return;
+  }
+
+  if (action.type === 'cancelRaceIslandChoice') {
+    actionModeData = {};
+    storeActionModeData();
+    updateGameDisplay(gameState);
     return;
   }
 
@@ -916,7 +961,10 @@ function enterSideActionMode(actionType) {
   actionModeData = {};
 
   const messages = {
-    publicGoal: 'Pick a public goal stack whose condition you meet - met stacks are highlighted in the Goal Zone.',
+    publicGoal: isRaceMode(gameState)
+      ? 'Pick a race goal you have met - claiming puts one of your workers on the card '
+        + 'and scores the next free space at once. Claimable cards are highlighted.'
+      : 'Pick a public goal stack whose condition you meet - met stacks are highlighted in the Goal Zone.',
     privateGoal: 'Reveal a private goal you have met to score its VP. One goal a turn, '
       + 'public or private.',
     fish: 'Spend a fish (your next costs '
@@ -983,6 +1031,7 @@ function clearEntitlement(flag) {
  * and the turn does not end.
  */
 function handleClaimPublicGoal(stackIndex) {
+  if (isRaceMode(gameState)) return; // race mode has no stacks - see handleClaimRaceGoal
   if (typeof stackIndex !== 'number' || !gameState.publicGoalStacks[stackIndex]) return;
 
   isProcessing = true;
@@ -1002,6 +1051,72 @@ function handleClaimPublicGoal(stackIndex) {
 
   currentActionMode = null;
   actionModeData = {};
+  setActionModeInfo(null);
+
+  applyPendingRecruits();
+}
+
+/**
+ * Race mode: the player clicked a claimable race card.
+ *
+ * With a worker in supply the claim goes straight through. With the supply empty
+ * the engine needs to know which island the paying worker leaves, so the panel
+ * switches to an island list first (actionModeData.raceGoalIndex tells it which
+ * card) and the claim is made from there, with `fromIslandId` set.
+ */
+function handleChooseRaceGoal(goalIndex) {
+  const player = gameState.players[gameState.currentPlayerIndex];
+  if (typeof goalIndex !== 'number' || !(gameState.raceGoals || [])[goalIndex]) return;
+
+  const blocked = getRaceGoalClaimBlock(gameState, player.id, goalIndex);
+  if (blocked) {
+    logEvent('ui', `Race goal refused: ${blocked}`, { goalIndex });
+    alert(blocked);
+    return;
+  }
+
+  if ((player.workersInPersonalSupply || 0) > 0) {
+    handleClaimRaceGoal(goalIndex, null);
+    return;
+  }
+
+  actionModeData = { raceGoalIndex: goalIndex };
+  storeActionModeData();
+  setActionModeInfo('publicGoal',
+    `Your supply is empty - choose which island the worker for ${gameState.raceGoals[goalIndex].name} leaves.`);
+  updateGameDisplay(gameState);
+}
+
+function handleClaimRaceGoal(goalIndex, fromIslandId) {
+  if (typeof goalIndex !== 'number' || !(gameState.raceGoals || [])[goalIndex]) return;
+
+  isProcessing = true;
+  try {
+    pushUndoSnapshot();
+    claimRaceGoal(gameState, goalIndex, fromIslandId);
+  } catch (e) {
+    logEvent('error', `claimRaceGoal refused: ${e.message}`, { goalIndex, fromIslandId });
+    discardUndoSnapshot();
+    isProcessing = false;
+    alert(e.message);
+    updateGameDisplay(gameState);
+    return;
+  }
+  isProcessing = false;
+  const card = gameState.raceGoals[goalIndex];
+  const claim = card.claims[card.claims.length - 1] || {};
+  logAction('claimRaceGoal', {
+    goalIndex,
+    goalId: card.id,
+    goalName: card.name,
+    fromIslandId,
+    vp: claim.vp ?? null,
+    space: claim.space ?? null,
+  });
+
+  currentActionMode = null;
+  actionModeData = {};
+  storeActionModeData();
   setActionModeInfo(null);
 
   applyPendingRecruits();

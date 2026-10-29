@@ -17,7 +17,14 @@ import {
   FESTIVAL,
   festivalSorinBonus,
 } from '../engine/rules.js';
-import { prosperityPayout, getFinalRankings, getWinners } from '../engine/game.js';
+import { prosperityPayout, getFinalRankings, getWinners, isRaceMode } from '../engine/game.js';
+import {
+  renderRaceGoalsSection,
+  renderRaceGoalPanel,
+  attachRaceGoalHandlers,
+  getRaceGoalButtonReason,
+  setRaceArtLoadedHandler,
+} from './race-goals-render.js';
 import {
   getMove3BlockReason,
   getIslandWorkerCap,
@@ -87,6 +94,10 @@ export function updateGameDisplay(gameState, container = null) {
     container = document.getElementById('app');
   }
 
+  // Race-card artwork is probed once per page load; if it turns up after the
+  // first draw, redraw so the real card replaces the fallback.
+  lastDisplay = { gameState, container };
+
   // Update turn info
   const turnInfo = container.querySelector('#turnInfo');
   if (turnInfo) {
@@ -136,6 +147,13 @@ let undoAvailable = false;
 export function setUndoAvailable(available) {
   undoAvailable = !!available;
 }
+
+let lastDisplay = null;
+setRaceArtLoadedHandler(() => {
+  if (lastDisplay && lastDisplay.gameState && !lastDisplay.gameState.gameOver) {
+    updateGameDisplay(lastDisplay.gameState, lastDisplay.container);
+  }
+});
 
 export function getActionModeInfo() {
   const modeInfo = document.getElementById('actionModeInfo');
@@ -612,6 +630,8 @@ export function getActionUnavailableReason(gameState, actionId) {
     }
 
     case 'publicGoal':
+      // Race mode has no stacks (publicGoalStacks is [], and [].every() is true).
+      if (isRaceMode(gameState)) return getRaceGoalButtonReason(gameState, currentPlayer);
       if (gameState.publicGoalStacks.every(stack => stack.cards.length === 0)) {
         return 'Every public goal card has been claimed';
       }
@@ -681,8 +701,11 @@ function renderActionMenu(gameState, container, onPlayerAction) {
       actions: [
         { id: 'privateGoal', label: 'Private Goal', image: 'images/action_complete_goal_private.png',
           desc: 'Reveal one you have met for its VP · 1 goal a turn' },
-        { id: 'publicGoal', label: 'Public Goal', image: 'images/action_complete_goal_public.png',
-          desc: 'Claim the top card of a stack you have met · reveals a harder one · 1 goal a turn' },
+        isRaceMode(gameState)
+          ? { id: 'publicGoal', label: 'Race Goal', image: 'images/action_complete_goal_public.png',
+              desc: 'Claim a race goal you have met · first scores most · costs one worker · 1 goal a turn' }
+          : { id: 'publicGoal', label: 'Public Goal', image: 'images/action_complete_goal_public.png',
+              desc: 'Claim the top card of a stack you have met · reveals a harder one · 1 goal a turn' },
         // BAL-29: the two fish buttons are deliberately adjacent and worded as a
         // pair, because they are one decision — which of the two areas this fish
         // goes to. The Palace charges and buys an action; Prosperity pays.
@@ -885,6 +908,9 @@ function renderActionPanel(gameState, container, onPlayerAction) {
   const isModal = MODAL_PANEL_MODES.includes(mode);
 
   container.classList.toggle('ff-modal-host', isModal);
+  // The race-goal modal is taller than the classic list. See the .ff-modal-host--race rule.
+  container.classList.toggle('ff-modal-host--race',
+    isModal && mode === 'publicGoal' && isRaceMode(gameState));
 
   if (!render) {
     container.innerHTML = '';
@@ -1065,6 +1091,22 @@ function summarisePublicStack(gameState, stack, playerId) {
 
 function renderPublicGoalPanel(gameState, container, onPlayerAction) {
   const player = gameState.players[gameState.currentPlayerIndex];
+
+  if (isRaceMode(gameState)) {
+    // actionModeData rides on the banner element (see storeActionModeData in
+    // main.js); raceGoalIndex is set once a card is chosen with an empty supply.
+    let picked = null;
+    try {
+      const data = JSON.parse(document.getElementById('actionModeInfo')?.dataset.actionModeData || '{}');
+      if (typeof data.raceGoalIndex === 'number') picked = data.raceGoalIndex;
+    } catch (e) {
+      picked = null;
+    }
+    renderRaceGoalPanel(gameState, container, picked);
+    attachPanelButtons(container, onPlayerAction);
+    attachRaceGoalHandlers(container, onPlayerAction);
+    return;
+  }
 
   const rows = gameState.publicGoalStacks.map((stack, index) => {
     const summary = summarisePublicStack(gameState, stack, player.id);
@@ -1450,6 +1492,7 @@ function attachPanelButtons(container, onPlayerAction) {
       const action = { type: data.panelAction };
       if (data.stackIndex !== undefined) action.stackIndex = parseInt(data.stackIndex, 10);
       if (data.goalIndex !== undefined) action.goalIndex = parseInt(data.goalIndex, 10);
+      if (data.fromIsland !== undefined) action.fromIslandId = data.fromIsland;
       if (data.reward) action.reward = data.reward;
       if (data.bonus) action.bonus = data.bonus;
       if (data.extraAction) action.extraAction = data.extraAction;
@@ -2906,7 +2949,11 @@ function renderLeftPanel(gameState, container) {
       { key: 'bridges', label: 'Bridges', icon: 'bridge', value: player.bridgeTokensRemaining,
         title: 'Bridge tokens remaining' },
       { key: 'workers', label: 'Workers', icon: `worker_${player.color}`, value: player.workersInPersonalSupply,
-        title: 'Workers in personal supply' },
+        ...(isRaceMode(gameState) && player.workersOnGoals > 0
+          ? { note: `+${player.workersOnGoals} goals`,
+              title: `Workers in personal supply: ${player.workersInPersonalSupply} - `
+                + `${player.workersOnGoals} more sit on race goal cards` }
+          : { title: 'Workers in personal supply' }) },
       // The note only appears if this player owns fewer fish than the ladder is
       // long. Nothing lowers `fishMax` since BAL-17 deleted the fish sacrifice, so
       // it stays empty — kept because it is public information when it is not.
@@ -2999,6 +3046,7 @@ function renderRightPanel(gameState, container, onPlayerAction) {
 
   attachPanelButtons(container, onPlayerAction);
   attachGoalStackHandlers(container, onPlayerAction);
+  attachRaceGoalHandlers(container, onPlayerAction);
 }
 
 /**
@@ -3169,8 +3217,10 @@ function renderGoalZone(gameState) {
   // single undifferentiated run of cards was impossible to navigate.
   let html = '';
 
-  // --- Public goal stacks ---
-  html += `
+  // --- Public goal stacks (classic) or the four race cards (race) ---
+  const raceMode = isRaceMode(gameState);
+  if (raceMode) html += renderRaceGoalsSection(gameState);
+  else html += `
     <section class="ff-goal-section ff-goal-section--public">
       <h3 class="ff-goal-section-head">
         <img class="ff-goal-section-icon" src="images/icons/goal_public.png" alt="" />
@@ -3180,7 +3230,7 @@ function renderGoalZone(gameState) {
       <div class="ff-goal-zone-note">Anyone may claim these - progress shown for ${player.name}</div>
   `;
 
-  gameState.publicGoalStacks.forEach((stack, index) => {
+  (raceMode ? [] : gameState.publicGoalStacks).forEach((stack, index) => {
     const summary = summarisePublicStack(gameState, stack, player.id);
 
     if (!summary.card) {
@@ -3230,7 +3280,7 @@ function renderGoalZone(gameState) {
     `;
   });
 
-  html += '</section>';
+  if (!raceMode) html += '</section>';
 
   // --- Private goal hand (secret: only ever the human player on turn) ---
   html += `
@@ -3498,6 +3548,27 @@ export function renderEndScreen(container, gameState, onRestart) {
     : `🎉 <strong>${top.name}</strong> ${seatBadge(top)} wins with `
       + `<strong>${top.score}</strong> VP! 🎉`;
 
+  const raceMode = isRaceMode(gameState);
+  const raceCards = raceMode ? (gameState.raceGoals || []) : [];
+
+  // Who got which space of each race card, first claimant first
+  const raceSummary = raceMode ? `
+        <div class="ff-end-race">
+          <h2>Race goals</h2>
+          ${raceCards.map(card => `
+          <div class="ff-end-race-card">
+            <span class="ff-end-race-name">${card.name}</span>
+            <span class="ff-end-race-text">${card.text}</span>
+            <span class="ff-end-race-claims">${card.claims.length
+              ? card.claims.map(claim => {
+                  const owner = gameState.players.find(pl => String(pl.id) === String(claim.playerId));
+                  return `<span class="ff-end-race-claim"><img src="images/icons/worker_${owner ? owner.color : 'neutral'}.png" alt="" />`
+                    + `${owner ? owner.name : '?'} <strong>${claim.vp} VP</strong></span>`;
+                }).join('')
+              : '<em>unclaimed</em>'}</span>
+          </div>`).join('')}
+        </div>` : '';
+
   const scoreLines = scores.map((p, idx) => {
     const eg = p.endGame || {};
     const detail = [];
@@ -3507,6 +3578,13 @@ export function renderEndScreen(container, gameState, onRestart) {
     if (typeof eg.chainLength === 'number') {
       detail.push(`Largest island group: <strong>${eg.chainLength}</strong> island${eg.chainLength === 1 ? '' : 's'}`
         + ` (+${eg.chainBonus || 0} VP)`);
+    }
+    // Race mode: what the race goals paid this player (VP source 'raceGoal').
+    if (raceMode) {
+      const claimed = raceCards.flatMap(card => card.claims)
+        .filter(claim => String(claim.playerId) === String(p.id));
+      detail.push(`Race goals: <strong>${claimed.reduce((sum, c) => sum + c.vp, 0)}</strong> VP`
+        + ` (${claimed.length} claimed)`);
     }
     detail.push(`${p.coins || 0} coins`);
 
@@ -3529,6 +3607,7 @@ export function renderEndScreen(container, gameState, onRestart) {
         <div class="ff-winner">${winnerLine}</div>
 
         <div class="ff-scores">${scoreLines}</div>
+        ${raceSummary}
 
         <div class="ff-goal-zone-note">
           Tie-break: most points, then most coins, then a shared victory.

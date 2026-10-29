@@ -789,7 +789,8 @@ select:focus {
    note beside their supply count, because that is public and matters to everyone
    at the table. Only drawn when it is true — BAL-17 deleted the rule that could
    lower a player's maximum, so it is not drawn at all today. */
-.ff-pstat--fish:has(.ff-pstat-note) {
+.ff-pstat--fish:has(.ff-pstat-note),
+.ff-pstat--workers:has(.ff-pstat-note) {
   /* The label gives up the full-width bottom row so the note can sit beside it.
      Every other stat keeps the two-row "icon value / label" layout. */
   grid-template-areas:
@@ -797,8 +798,15 @@ select:focus {
     "label note";
 }
 
-.ff-pstat--fish:has(.ff-pstat-note) .ff-pstat-label {
+.ff-pstat--fish:has(.ff-pstat-note) .ff-pstat-label,
+.ff-pstat--workers:has(.ff-pstat-note) .ff-pstat-label {
   text-align: left;
+}
+
+/* Race mode: workers sitting on goal cards are not lost, just spent - gold, not warning red */
+.ff-pstat--workers .ff-pstat-note {
+  color: var(--gold);
+  white-space: nowrap;
 }
 
 .ff-pstat-note {
@@ -4778,3 +4786,345 @@ a.ff-bug-btn:hover,
 a.ff-bug-btn:focus-visible {
   text-decoration: none;
 }
+
+/* ---------------------------------------------------------------------------
+   Race goals (goalMode 'race'). Four single cards replace the classic stacks.
+   Each card is either the real artwork with the claimants' workers laid over its
+   printed circles (--art), or an HTML card (--fallback) used until the art exists.
+   Category colours match the printed band: pagoda red, bridge teal, worker blue.
+   --------------------------------------------------------------------------- */
+
+/* Setup: the small "new" flag beside the switch title */
+.ff-setup__new-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.62rem;
+  font-style: normal;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  vertical-align: 0.1em;
+  color: #2b1f08;
+  background: var(--gold);
+  border-radius: 8px;
+}
+
+.ff-race-card {
+  position: relative;
+  margin-bottom: 8px;
+  background: var(--sec-card, #fdf6dd);
+  border: 2px solid var(--sec-edge, #b8860b);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  color: var(--sec-ink-soft, #6d5716);
+  font-size: 0.8rem;
+  line-height: 1.3;
+  transition: box-shadow 0.15s ease, border-color 0.15s ease;
+}
+
+.ff-race-card--ready {
+  border-color: #1b8f52;
+}
+
+/* Spent for this player (already claimed it) or no space left */
+.ff-race-card--mine,
+.ff-race-card--full {
+  opacity: 0.72;
+}
+
+.ff-race-card--claimable {
+  cursor: pointer;
+  border-color: #1b8f52;
+  box-shadow: 0 0 0 2px rgba(27, 143, 82, 0.45), 0 0 14px rgba(27, 143, 82, 0.55);
+}
+
+.ff-race-card--claimable:hover {
+  box-shadow: 0 0 0 3px #1b8f52, 0 0 18px rgba(27, 143, 82, 0.75);
+}
+
+/* Fallback: title band in the category colour */
+.ff-race-band {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.ff-race-band-icon {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  flex: none;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55));
+}
+
+.ff-race-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1.15;
+}
+
+.ff-race-cat {
+  flex: none;
+  padding: 0 6px;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.58rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  border-radius: 8px;
+}
+
+.ff-race-body {
+  padding: 6px 8px 4px;
+}
+
+.ff-race-text {
+  display: block;
+  color: var(--sec-ink, #3b2a05);
+  font-size: 0.8rem;
+  line-height: 1.3;
+}
+
+.ff-race-spaces {
+  display: flex;
+  justify-content: space-around;
+  margin-top: 8px;
+}
+
+.ff-race-space {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.55);
+  border: 2px dashed var(--sec-edge, #b8860b);
+}
+
+.ff-race-space-vp {
+  font-family: 'Oswald', sans-serif;
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--sec-ink, #3b2a05);
+}
+
+.ff-race-space--claimed {
+  border: 2px solid var(--claimant, var(--sec-edge));
+  background: color-mix(in srgb, var(--claimant, #888) 22%, #fff);
+}
+
+.ff-race-space--claimed img {
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5));
+}
+
+.ff-race-space-vp--tag {
+  position: absolute;
+  right: -6px;
+  bottom: -6px;
+  min-width: 20px;
+  padding: 0 3px;
+  font-size: 0.7rem;
+  line-height: 1.5;
+  text-align: center;
+  color: #fff;
+  background: var(--claimant, #444);
+  border: 1px solid rgba(0, 0, 0, 0.4);
+  border-radius: 10px;
+}
+
+/* A space that does not exist at this player count (the 4 VP space at two players) */
+.ff-race-space--void,
+.ff-race-art-void {
+  background: repeating-linear-gradient(
+    45deg, rgba(0, 0, 0, 0.16) 0 4px, rgba(0, 0, 0, 0.03) 4px 8px);
+  border: 2px solid rgba(0, 0, 0, 0.25);
+}
+
+/* Art: the card face with workers laid over the printed circles */
+.ff-race-art-title {
+  padding: 2px 8px;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.8rem;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--sec-ink, #3b2a05);
+  border-bottom: 1px solid var(--sec-edge, #b8860b);
+}
+
+.ff-race-art {
+  position: relative;
+  aspect-ratio: 1264 / 836;
+  background: #2a2118;
+}
+
+.ff-race-art-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  user-select: none;
+}
+
+.ff-race-art-worker {
+  position: absolute;
+  height: auto;
+  transform: translate(-50%, -50%);
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.6));
+  pointer-events: none;
+}
+
+.ff-race-art-void {
+  position: absolute;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.ff-race-caption {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 8px 2px;
+}
+
+.ff-race-caption-cat {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px 0 3px;
+  font-family: 'Oswald', sans-serif;
+  font-size: 0.58rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #fff;
+  border-radius: 8px;
+}
+
+.ff-race-caption-cat img {
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+}
+
+.ff-race-note {
+  padding: 0 8px;
+  font-size: 0.68rem;
+  font-style: italic;
+  color: var(--sec-ink-soft, #6d5716);
+}
+
+.ff-race-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px 6px;
+  font-size: 0.74rem;
+}
+
+.ff-race-progress strong {
+  color: var(--sec-ink, #3b2a05);
+}
+
+/* The space the next claim will take */
+.ff-race-space--next {
+  border-style: solid;
+  border-color: #9a6b06;
+  background: #fff3c4;
+}
+
+/* Badges on a light card: the dark-theme ones in the Goal Zone are tuned for dark panels */
+.ff-race-card .ff-goal-badge--met {
+  background: #1b8f52;
+  border: 1px solid #14663a;
+  color: #f2fff7;
+}
+
+.ff-race-card .ff-goal-badge--unmet,
+.ff-race-card .ff-goal-badge--spent {
+  background: rgba(0, 0, 0, 0.08);
+  border: 1px solid rgba(0, 0, 0, 0.28);
+  color: #6a5730;
+}
+
+/* Taller than the classic panel list, so the host must not be capped at 60vh
+   (the classic modal is, which clips its own backdrop - left as it was). */
+.ff-action-column #actionPanel.ff-modal-host--race {
+  max-height: none;
+  overflow-y: visible;
+}
+
+/* Modal: the four cards at a size worth reading, two across */
+.ff-race-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: var(--spacing-md);
+  margin-bottom: var(--spacing-md);
+}
+
+.ff-race-grid .ff-race-card {
+  margin-bottom: 0;
+  font-size: 0.9rem;
+}
+
+.ff-race-card--large .ff-race-name { font-size: 1.1rem; }
+.ff-race-card--large .ff-race-text { font-size: 0.92rem; }
+.ff-race-card--large .ff-race-space { width: 56px; height: 56px; }
+.ff-race-card--large .ff-race-space--claimed img { width: 38px; height: 38px; }
+
+.ff-race-reason {
+  padding: 4px 8px 6px;
+  font-size: 0.78rem;
+  font-style: italic;
+  color: var(--sec-ink-soft, #6d5716);
+  border-top: 1px solid rgba(0, 0, 0, 0.12);
+}
+
+/* End screen: who took which space of each race card */
+.ff-end-race {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--spacing-md) var(--spacing-lg);
+  margin-bottom: var(--spacing-lg);
+  text-align: left;
+}
+
+.ff-end-race h2 {
+  margin: 0 0 var(--spacing-sm);
+  font-size: 1rem;
+  color: var(--gold);
+}
+
+.ff-end-race-card {
+  display: grid;
+  grid-template-columns: 9em 1fr;
+  gap: 2px var(--spacing-md);
+  padding: var(--spacing-xs) 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.85rem;
+}
+
+.ff-end-race-card:last-child { border-bottom: none; }
+.ff-end-race-name { font-weight: 600; }
+.ff-end-race-text { color: var(--text-muted); font-size: 0.75rem; }
+.ff-end-race-claims { grid-column: 2; display: flex; flex-wrap: wrap; gap: var(--spacing-md); }
+.ff-end-race-claim { display: inline-flex; align-items: center; gap: 4px; }
+.ff-end-race-claim img { width: 18px; height: 18px; object-fit: contain; }
+.ff-end-race-claim strong { color: var(--gold); }
