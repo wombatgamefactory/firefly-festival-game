@@ -64,6 +64,7 @@ export const VP_SOURCES = Object.freeze([
   'festivalPassive',   // everyone else's pieces on the island
   'festivalSorinBonus',// the caller's declining timing bonus (10/8/6/... by festival number)
   'publicGoal',
+  'raceGoal',          // race-mode public goal (claimRaceGoal): 12 / 8 / 4 by space
   'privateGoal',
   'water',             // a 5VP or 7VP water-space lantern
   'chain',             // end-game island-group ladder — the whole of end-game

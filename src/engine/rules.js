@@ -594,6 +594,137 @@ export const PUBLIC_GOAL_STACKS = GOAL_GROUPS.map(group => ({
   cards: buildGoalCards(group),
 }));
 
+/**
+ * PUBLIC GOAL MODES — chosen at game creation via createGame(..., { goalMode }).
+ *
+ *   'classic' (default) - the 4 ladder stacks above (`gameState.publicGoalStacks`),
+ *                         claimed with completePublicGoal(). Emptying every stack
+ *                         is one of the three end-game triggers.
+ *   'race'              - 4 single "race goal" cards (`gameState.raceGoals`),
+ *                         claimed with claimRaceGoal(). Each card has 2 or 3
+ *                         payout spaces (12 / 8 / 4 VP; no 4 at two players),
+ *                         every player may claim each card at most once, and
+ *                         claiming PAYS ONE OF YOUR WORKERS onto the card. There
+ *                         is NO "all public goals claimed" end trigger in race
+ *                         mode, and `gameState.publicGoalStacks` is [].
+ *
+ * A state without `goalMode` (an older save) reads as classic.
+ */
+export const GOAL_MODES = Object.freeze({
+  CLASSIC: 'classic',
+  RACE: 'race',
+});
+
+/** The three race-goal categories. Setup deals one card from each. */
+export const RACE_GOAL_CATEGORIES = Object.freeze(['pagoda', 'bridge', 'worker']);
+
+/** How many race goals are in play: one per category plus one more at random. */
+export const RACE_GOALS_DEALT = 4;
+
+/** VP per payout space, first claimant first. Two players use only the first two. */
+export const RACE_GOAL_PAYOUTS = Object.freeze([12, 8, 4]);
+
+/**
+ * The payout spaces a race goal card has at this player count — index = space.
+ * [12, 8, 4] at 3+ players, [12, 8] at 2 players (no third space).
+ */
+export function getRaceGoalPayouts(playerCount) {
+  return playerCount <= 2 ? RACE_GOAL_PAYOUTS.slice(0, 2) : RACE_GOAL_PAYOUTS.slice();
+}
+
+/**
+ * The 12 race goal cards.
+ *
+ * Card shape: { id, slug, name, category, text, condition, canBeLost, image }
+ *   id        - 'R1'..'R12', unique
+ *   slug      - snake_case key; the art is `goal_race_<slug>.png`
+ *   category  - 'pagoda' | 'bridge' | 'worker'
+ *   text      - the printed rules line (British English, hyphens only)
+ *   condition - same flat JSON object every other goal uses (goal-conditions.js)
+ *   canBeLost - true for the worker cards: they read a position that can be
+ *               undone (workers move away), so a player can qualify and later stop
+ *               qualifying. Informational for UI/bot - a claim is never revoked.
+ *   image     - artwork filename
+ *
+ * Dealt copies in `gameState.raceGoals` additionally carry `claims: []`, each
+ * claim being { playerId, vp, space } (space 0 = the first, 12 VP space).
+ */
+const RACE_GOAL_DATA = [
+  // --- Pagoda ---
+  { id: 'R1', slug: 'seven_floors', name: 'Seven Floors', category: 'pagoda',
+    text: 'Have built 7 of your pagoda floors.',
+    condition: { metric: 'pagodaFloorsBuilt', op: '>=', value: 7 } },
+  { id: 'R2', slug: 'empire', name: 'Empire', category: 'pagoda',
+    text: 'Have your pagoda floors on 5 different islands.',
+    condition: { metric: 'pagodaIslands', op: '>=', value: 5 } },
+  { id: 'R3', slug: 'three_shrines', name: 'Three Shrines', category: 'pagoda',
+    text: 'Have your pagoda floors on a Small, a Medium and a Large island.',
+    condition: { metric: 'pagodaSizeVariety', op: '>=', value: 3 } },
+  { id: 'R4', slug: 'sister_pagodas', name: 'Sister Pagodas', category: 'pagoda',
+    text: 'Have a pagoda floor at level 4 or higher on 2 different islands.',
+    condition: { metric: 'pagodaHeight', op: '>=', value: 4, onIslands: 2 } },
+
+  // --- Bridge ---
+  { id: 'R5', slug: 'bridge_master', name: 'Bridge Master', category: 'bridge',
+    text: 'Have built 8 separate bridges.',
+    condition: { metric: 'bridgeCount', op: '>=', value: 8 } },
+  { id: 'R6', slug: 'crossroads', name: 'Crossroads', category: 'bridge',
+    text: 'Have 3 islands that each have 3 or more of your bridges touching them.',
+    condition: { metric: 'bridgesFromIsland', op: '>=', value: 3, onIslands: 3 } },
+  { id: 'R7', slug: 'pagoda_road', name: 'Pagoda Road', category: 'bridge',
+    text: 'Have 4 islands holding your pagoda floors, all joined by your own bridges.',
+    condition: { metric: 'connectedPagodaIslands', op: '>=', value: 4 } },
+  { id: 'R8', slug: 'grand_landings', name: 'Grand Landings', category: 'bridge',
+    text: 'Have your bridges touching 3 Large islands.',
+    condition: { metric: 'bridgesFromIsland', op: '>=', value: 1, onIslands: 3, islandFilter: 'large' } },
+
+  // --- Worker (positions that can be lost) ---
+  { id: 'R9', slug: 'wanderers', name: 'Wanderers', category: 'worker',
+    text: 'Have your workers on 6 different non-starter islands at the same time.',
+    condition: { metric: 'ownWorkers', op: '>=', value: 1, onIslands: 6, islandFilter: 'nonStarter' } },
+  { id: 'R10', slug: 'great_gathering', name: 'Great Gathering', category: 'worker',
+    text: 'Have 10 of your workers on islands at the same time.',
+    condition: { metric: 'workersOnIslands', op: '>=', value: 10 } },
+  { id: 'R11', slug: 'shrine_keepers', name: 'Shrine Keepers', category: 'worker',
+    text: 'Have your workers on 4 islands that each hold one of your pagoda floors.',
+    condition: { metric: 'workerWithOwnFloor', op: '>=', value: 1, onIslands: 4 } },
+  { id: 'R12', slug: 'grand_tour', name: 'Grand Tour', category: 'worker',
+    text: 'Have your workers on 3 Large islands at the same time.',
+    condition: { metric: 'ownWorkers', op: '>=', value: 1, onIslands: 3, islandFilter: 'large' } },
+];
+
+export const RACE_GOALS = Object.freeze(RACE_GOAL_DATA.map(card => Object.freeze({
+  ...card,
+  condition: Object.freeze({ ...card.condition }),
+  canBeLost: card.category === 'worker',
+  image: `goal_race_${card.slug}.png`,
+})));
+
+/** A fresh, mutable, JSON-safe copy of a race card for the game state. */
+function dealtRaceCard(card) {
+  return { ...card, condition: { ...card.condition }, claims: [] };
+}
+
+/**
+ * Deal the race goals for a game: one random card from EACH category (in
+ * RACE_GOAL_CATEGORIES order: pagoda, bridge, worker), then one more at random
+ * from the 9 left. Returns RACE_GOALS_DEALT fresh cards, each with `claims: []`.
+ *
+ * rng: optional function returning 0..1 (seedable in tests).
+ */
+export function dealRaceGoals(rng = Math.random) {
+  const dealt = [];
+  for (const category of RACE_GOAL_CATEGORIES) {
+    const pool = RACE_GOALS.filter(card => card.category === category);
+    dealt.push(pool[Math.floor(rng() * pool.length)]);
+  }
+  const rest = RACE_GOALS.filter(card => !dealt.includes(card));
+  while (dealt.length < RACE_GOALS_DEALT) {
+    dealt.push(rest.splice(Math.floor(rng() * rest.length), 1)[0]);
+  }
+  return dealt.map(dealtRaceCard);
+}
+
 // How many private goals each player is dealt at setup
 export const PRIVATE_GOALS_PER_PLAYER = 2;
 
@@ -902,23 +1033,60 @@ export function createPublicGoalStacks(rng = Math.random) {
 }
 
 /**
+ * RACE MODE PRIVATE DECK
+ * ----------------------
+ * In race mode three private cards duplicate a race goal outright and are taken
+ * out of the deck: #22 Size Collector (= Three Shrines), #23 Double Towers
+ * (= Sister Pagodas) and #46 Explorer (= Grand Tour).
+ *
+ * #33 Goal Achiever ("Claim at least 3 public goal cards") cannot work in race
+ * mode - there are only 4 cards and each pays a worker - so it is replaced by a
+ * race version that rewards being FIRST: holding space 0 on 2 race goals.
+ *
+ * Classic mode deals PRIVATE_GOALS exactly as before.
+ */
+export const RACE_MODE_EXCLUDED_PRIVATE_GOAL_IDS = Object.freeze([22, 23, 46]);
+
+export const RACE_GOAL_ACHIEVER = Object.freeze({
+  ...PRIVATE_GOALS.find(card => card.id === 33),
+  text: 'Have your worker on the top space of 2 public goals',
+  vp: 8,
+  condition: Object.freeze({ metric: 'raceGoalTopSpaces', op: '>=', value: 2 }),
+});
+
+/** The private goal deck for a goal mode, unshuffled. Fresh card copies. */
+export function getPrivateGoalDeck(goalMode = GOAL_MODES.CLASSIC) {
+  if (goalMode !== GOAL_MODES.RACE) return PRIVATE_GOALS.map(card => ({ ...card }));
+  return PRIVATE_GOALS
+    .filter(card => !RACE_MODE_EXCLUDED_PRIVATE_GOAL_IDS.includes(card.id))
+    .map(card => (card.id === 33
+      ? { ...RACE_GOAL_ACHIEVER, condition: { ...RACE_GOAL_ACHIEVER.condition } }
+      : { ...card }));
+}
+
+/**
  * Deal PRIVATE_GOALS_PER_PLAYER private goals to each player.
  * Returns { playerGoals: [[card, card], ...], remaining: [card, ...] }.
- * `remaining` becomes the draw deck for the `PG` water-bonus tiles.
+ * `remaining` becomes the draw deck for the `PG` water-bonus tiles, so in race
+ * mode it is drawn from the filtered race deck too.
+ *
+ * goalMode: GOAL_MODES.CLASSIC (default - the full 50-card deck, dealt exactly
+ * as it always has been) or GOAL_MODES.RACE (see getPrivateGoalDeck).
  */
-export function dealPrivateGoals(playerCount, rng = Math.random) {
+export function dealPrivateGoals(playerCount, rng = Math.random, goalMode = GOAL_MODES.CLASSIC) {
   const goalsPerPlayer = PRIVATE_GOALS_PER_PLAYER;
   const totalNeeded = playerCount * goalsPerPlayer;
+  const source = goalMode === GOAL_MODES.RACE ? getPrivateGoalDeck(goalMode) : PRIVATE_GOALS;
 
   // Never deal `undefined` — an under-sized deck is a data bug, not a game state
-  if (PRIVATE_GOALS.length < totalNeeded) {
+  if (source.length < totalNeeded) {
     throw new Error(
       `Private goal deck too small: ${playerCount} players need ${totalNeeded} cards ` +
-      `(${goalsPerPlayer} each) but only ${PRIVATE_GOALS.length} exist`
+      `(${goalsPerPlayer} each) but only ${source.length} exist`
     );
   }
 
-  const deck = shuffled(PRIVATE_GOALS, rng).map(card => ({ ...card }));
+  const deck = shuffled(source, rng).map(card => ({ ...card }));
 
   return {
     playerGoals: Array.from({ length: playerCount }, (_, i) =>

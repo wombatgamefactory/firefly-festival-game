@@ -15,7 +15,10 @@
  *                  `ownLoopOfSize`.
  *   islandFilter - optional. Restricts a per-island metric to a subset of islands:
  *                  'starter' | 'nonStarter' | 'small' | 'medium' | 'large'.
- *   flag         - only for metric 'eventFlag': the key to read out of
+ *                  Combines with onIslands: the filter is applied FIRST, then
+ *                  onIslands counts qualifying islands within the filtered set
+ *                  ("workers on 3 Large islands" = filter 'large', onIslands 3).
+ *   flag        - only for metric 'eventFlag': the key to read out of
  *                  player.eventFlags (see EVENT FLAGS below).
  *
  * Everything here is a pure read over the state — no mutation, and no non-JSON
@@ -402,6 +405,14 @@ const ISLAND_METRICS = {
     const workers = island.workers || {};
     return players.every(player => (workers[player.id] || 0) > 0) ? 1 : 0;
   },
+
+  // Race goal Shrine Keepers: 1 if the player has at least one worker AND at
+  // least one of their own pagoda floors on this island (any floor, any level)
+  workerWithOwnFloor(gameState, playerId, island) {
+    const workers = (island.workers && island.workers[playerId]) || 0;
+    if (workers < 1) return 0;
+    return pagodaHeightOnIsland(island, playerId) > 0 ? 1 : 0;
+  },
 };
 
 /**
@@ -449,6 +460,41 @@ const PLAYER_METRICS = {
   bridgePieces(gameState, playerId) {
     return playerBridges(gameState, playerId)
       .reduce((total, bridge) => total + (bridge.cells || []).length, 0);
+  },
+
+  // Race goal Bridge Master: how many separate bridges the player owns. One per
+  // bridge object, however long - NOT `bridgePieces`, which counts cells.
+  bridgeCount(gameState, playerId) {
+    return playerBridges(gameState, playerId).length;
+  },
+
+  // Race goal Seven Floors: the player's own pagoda floors standing on the
+  // board, summed over every island
+  pagodaFloorsBuilt(gameState, playerId) {
+    let total = 0;
+    for (const island of Object.values(gameState.islands || {})) {
+      const floors = (island.pagoda && island.pagoda.floors) || [];
+      total += floors.filter(floor => floor && samePlayer(floor.playerId, playerId)).length;
+    }
+    return total;
+  },
+
+  // Race goal Great Gathering: the player's own workers standing on islands,
+  // summed over the board. Deliberately reads ONLY island.workers - workers in
+  // the personal supply and workers paid onto race goal cards
+  // (player.workersOnGoals) are not on an island and count for nothing here.
+  workersOnIslands(gameState, playerId) {
+    return Object.values(gameState.islands || {})
+      .reduce((total, island) => total + ((island.workers && island.workers[playerId]) || 0), 0);
+  },
+
+  // Race-mode private goal #33 Goal Achiever: how many race goal cards this
+  // player holds the TOP (space 0, first-claimant) space on. Reads
+  // gameState.raceGoals[].claims; 0 in classic mode, where there are none.
+  raceGoalTopSpaces(gameState, playerId) {
+    return (gameState.raceGoals || []).filter(card =>
+      (card.claims || []).some(claim => claim.space === 0 && samePlayer(claim.playerId, playerId))
+    ).length;
   },
 
   // Double Bridges: most own bridges sharing one connection (one island pair)

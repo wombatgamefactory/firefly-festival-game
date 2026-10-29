@@ -21,6 +21,9 @@ import {
   festivalSorinBonus,
   createPublicGoalStacks,
   dealPrivateGoals,
+  GOAL_MODES,
+  dealRaceGoals,
+  getRaceGoalPayouts,
 } from './rules.js';
 import { randomiseWaterRewards } from './water-bonuses.js';
 import { applyEndGameBonuses } from './scoring.js';
@@ -125,10 +128,21 @@ function createEventFlags() {
 /**
  * Create a new game with the given player configurations
  * playerConfigs = [{ isHuman, name, color, aiDifficulty }, ...]
- * options = { randomiseWaterRewards, rng } -- setup-screen toggles
+ * options = { randomiseWaterRewards, rng, goalMode } -- setup-screen toggles
+ *
+ * goalMode: GOAL_MODES.CLASSIC ('classic', the default when absent) deals the
+ * four public goal ladder stacks; GOAL_MODES.RACE ('race') deals four race goal
+ * cards into `gameState.raceGoals` instead and leaves `publicGoalStacks` empty.
+ * See GOAL_MODES in rules.js and claimRaceGoal() below.
  */
 export function createGame(playerConfigs, boardConfig = null, options = {}) {
   const playerCount = playerConfigs.length;
+
+  const goalMode = options.goalMode ?? GOAL_MODES.CLASSIC;
+  if (!Object.values(GOAL_MODES).includes(goalMode)) {
+    throw new Error(`Unknown goalMode "${goalMode}" (expected ${Object.values(GOAL_MODES).join(' or ')})`);
+  }
+  const raceMode = goalMode === GOAL_MODES.RACE;
 
   // Select board if not provided
   if (!boardConfig) {
@@ -193,7 +207,13 @@ export function createGame(playerConfigs, boardConfig = null, options = {}) {
 
   // Deal private goals; whatever is left over is the draw deck used by the
   // `PG` water-bonus tiles (see collectWaterBonus)
-  const { playerGoals, remaining: remainingPrivateGoals } = dealPrivateGoals(playerCount);
+  //
+  // Classic deals exactly as it always has (unseeded call, full deck). Race mode
+  // deals the filtered race deck (see getPrivateGoalDeck in rules.js) with the
+  // injected rng, so a seeded race game is repeatable.
+  const { playerGoals, remaining: remainingPrivateGoals } = raceMode
+    ? dealPrivateGoals(playerCount, options.rng ?? Math.random, GOAL_MODES.RACE)
+    : dealPrivateGoals(playerCount);
 
   // --- Seat compensation (BAL-9 + BAL-28) ----------------------------------
   //
@@ -282,6 +302,11 @@ export function createGame(playerConfigs, boardConfig = null, options = {}) {
     privateGoalsCompleted: [],
     // Event-triggered private goals — see the comment block above createGame()
     eventFlags: createEventFlags(),
+    // Race mode: workers this player has paid onto race goal cards. They are on
+    // no island and in no supply, so nothing else counts them. Invariant:
+    // workers on islands + workersInPersonalSupply + workersOnGoals = 12.
+    // Always 0 in classic mode.
+    workersOnGoals: 0,
   }));
 
   // Place starting workers on the starter islands.
@@ -342,8 +367,12 @@ export function createGame(playerConfigs, boardConfig = null, options = {}) {
       STARTING_RESOURCES.workerOnBoard + STARTING_RESOURCES.workersInSupply - toPlace;
   }
 
-  // Create public goal stacks
-  const publicGoalStacks = createPublicGoalStacks();
+  // Create public goal stacks (classic) or deal the race goals (race). Race
+  // mode leaves publicGoalStacks EMPTY - and an empty array makes
+  // `publicGoalStacks.every(...)` vacuously true, which is why every engine
+  // reader of it checks isRaceMode() first.
+  const publicGoalStacks = raceMode ? [] : createPublicGoalStacks();
+  const raceGoals = raceMode ? dealRaceGoals(options.rng ?? Math.random) : [];
 
   const gameState = {
     board: boardConfig,
@@ -362,7 +391,11 @@ export function createGame(playerConfigs, boardConfig = null, options = {}) {
       pendingBridgeRecruit: null,     // R7 — { count, islands: [fromId, toId] } or null
       pendingLuckyFishAction: null,   // set by spendLuckyFish()
     },
-    publicGoalStacks,
+    goalMode,                         // 'classic' | 'race' — see GOAL_MODES in rules.js
+    publicGoalStacks,                 // classic only; [] in race mode
+    // Race only; [] in classic. Each card is a RACE_GOALS entry plus
+    // `claims: [{ playerId, vp, space }]`, space 0 = first claimant (12 VP).
+    raceGoals,
     availablePrivateGoals: remainingPrivateGoals,  // draw deck for `PG` water tiles
     // B5: the Sorin supply scales with the PLAYER COUNT (§3.13), not with the
     // board — the board configs deliberately carry no `sorinCount`.
@@ -1234,6 +1267,10 @@ export function completePublicGoal(gameState, stackIndex) {
 
   requireSideAction(gameState, 'complete a public goal');
 
+  if (isRaceMode(gameState)) {
+    throw new Error('This game uses race goals - claim them with claimRaceGoal()');
+  }
+
   if (!stack || stack.cards.length === 0) {
     throw new Error('No cards in this goal stack');
   }
@@ -1258,6 +1295,135 @@ export function completePublicGoal(gameState, stackIndex) {
   gameState.turnState.sideActionDone = true;
 
   checkEndGame(gameState);
+}
+
+/**
+ * Is this game using race goals rather than the classic ladder stacks?
+ * A state with no `goalMode` (an older save) is classic.
+ */
+export function isRaceMode(gameState) {
+  return Boolean(gameState) && gameState.goalMode === GOAL_MODES.RACE;
+}
+
+/**
+ * Why `playerId` cannot claim race goal `goalIndex` right now, or null if they
+ * can (given a worker to pay with). Pure read. Checks, in this order:
+ * race mode, a real card, not already claimed by this player, a free payout
+ * space, the condition, and a worker to pay (supply or on any island).
+ *
+ * It does NOT check whose turn it is or the side-action slot - getValidActions()
+ * and claimRaceGoal() do that. Exported for the UI (to explain a greyed-out
+ * card) and the bot.
+ */
+export function getRaceGoalClaimBlock(gameState, playerId, goalIndex) {
+  if (!isRaceMode(gameState)) return 'This game does not use race goals';
+  const card = (gameState.raceGoals || [])[goalIndex];
+  if (!card) return 'Invalid race goal index';
+  if (card.claims.some(claim => String(claim.playerId) === String(playerId))) {
+    return `You have already claimed ${card.name}`;
+  }
+  const payouts = getRaceGoalPayouts(gameState.players.length);
+  if (card.claims.length >= payouts.length) return `${card.name} has no free space left`;
+  if (!isGoalAchieved(gameState, playerId, card.condition)) return `Goal not met: ${card.name}`;
+  const player = gameState.players.find(p => String(p.id) === String(playerId));
+  if (!player) return 'Unknown player';
+  if ((player.workersInPersonalSupply || 0) <= 0
+      && !Object.values(gameState.islands).some(island => (island.workers[player.id] || 0) > 0)) {
+    return 'No worker to place on the goal';
+  }
+  return null;
+}
+
+/**
+ * Claim a RACE GOAL (race mode only) as the turn's side action.
+ *
+ *   goalIndex    - index into gameState.raceGoals
+ *   fromIslandId - where the paid worker comes from. Ignored while the player
+ *                  has workers in their personal supply (the worker always comes
+ *                  from the supply then). REQUIRED once the supply is empty: an
+ *                  island id where the player has at least one worker (any
+ *                  island, starters included).
+ *
+ * The claim takes the next free payout space (getRaceGoalPayouts: 12 / 8 / 4,
+ * no third space at two players), adds that VP to the score immediately, pays
+ * one worker onto the card (player.workersOnGoals), records
+ * { playerId, vp, space } on card.claims and spends the side action. A worker on
+ * a goal card is on no island, so it counts for no metric, festival or majority.
+ *
+ * The condition is checked BEFORE the worker is removed: a player who meets it
+ * now may pay with a worker whose removal would break it.
+ *
+ * Throws (and changes nothing) if: the side action is spent; not race mode; bad
+ * index; this player already claimed this card; no free space; condition not
+ * met; supply empty and `fromIslandId` missing or holding none of their workers.
+ *
+ * Returns the claim record.
+ */
+export function claimRaceGoal(gameState, goalIndex, fromIslandId = null) {
+  const player = gameState.players[gameState.currentPlayerIndex];
+
+  requireSideAction(gameState, 'claim a race goal');
+
+  if (!isRaceMode(gameState)) {
+    throw new Error('This game uses classic public goals - claimRaceGoal() is race mode only');
+  }
+
+  const card = (gameState.raceGoals || [])[goalIndex];
+  if (!card) {
+    throw new Error('Invalid race goal index');
+  }
+  if (card.claims.some(claim => String(claim.playerId) === String(player.id))) {
+    throw new Error(`You have already claimed ${card.name}`);
+  }
+
+  const payouts = getRaceGoalPayouts(gameState.players.length);
+  const space = card.claims.length;
+  if (space >= payouts.length) {
+    throw new Error(`${card.name} has no free space left`);
+  }
+
+  // Condition first, BEFORE any worker moves
+  if (!isGoalAchieved(gameState, player.id, card.condition)) {
+    throw new Error(`Goal not met: ${card.name} (${card.text})`);
+  }
+
+  // Validate the worker source before mutating anything
+  let sourceIsland = null;
+  if ((player.workersInPersonalSupply || 0) <= 0) {
+    if (fromIslandId === null || fromIslandId === undefined) {
+      throw new Error('Your supply is empty - choose an island to take the worker from');
+    }
+    sourceIsland = gameState.islands[fromIslandId];
+    if (!sourceIsland) {
+      throw new Error(`Unknown island ${fromIslandId}`);
+    }
+    if ((sourceIsland.workers[player.id] || 0) < 1) {
+      throw new Error(`You have no worker on ${fromIslandId} to place on the goal`);
+    }
+  }
+
+  // --- apply ---
+  if (sourceIsland) {
+    sourceIsland.workers[player.id] -= 1;
+  } else {
+    player.workersInPersonalSupply -= 1;
+  }
+  player.workersOnGoals = (player.workersOnGoals || 0) + 1;
+
+  const vp = payouts[space];
+  const claim = { playerId: player.id, vp, space };
+  card.claims.push(claim);
+
+  player.score += vp;
+  emit(gameState, EV.VP, { playerId: player.id, amount: vp, source: 'raceGoal' });
+
+  // Same cumulative counter classic claims bump - see createGame()
+  player.eventFlags.publicGoalsClaimed++;
+
+  gameState.turnState.sideActionDone = true;
+
+  checkEndGame(gameState);
+  return { ...claim };
 }
 
 /**
@@ -1535,8 +1701,11 @@ export function checkEndGame(gameState) {
     reason = 'pagoda';
   }
 
-  // Condition 3: All public goal cards completed
-  if (!reason && gameState.publicGoalStacks.every(stack => stack.cards.length === 0)) {
+  // Condition 3: All public goal cards completed. CLASSIC ONLY - race mode has
+  // no such trigger, and its empty publicGoalStacks would make `every` true on
+  // turn one.
+  if (!reason && !isRaceMode(gameState)
+      && gameState.publicGoalStacks.every(stack => stack.cards.length === 0)) {
     reason = 'goals';
   }
 
@@ -2220,8 +2389,10 @@ export function getValidActions(gameState, playerId) {
   }
 
   // Public goal completion - only stacks whose top card the player actually
-  // meets, and only while the one side action of the turn is still unspent
-  for (let i = 0; canSideAction && i < gameState.publicGoalStacks.length; i++) {
+  // meets, and only while the one side action of the turn is still unspent.
+  // Classic mode only - race mode has no stacks and offers claimRaceGoal below.
+  const raceMode = isRaceMode(gameState);
+  for (let i = 0; canSideAction && !raceMode && i < gameState.publicGoalStacks.length; i++) {
     const stack = gameState.publicGoalStacks[i];
     if (stack.cards.length === 0) continue;
 
@@ -2233,6 +2404,36 @@ export function getValidActions(gameState, playerId) {
         description: `Complete public goal from ${stack.type}`,
       });
     }
+  }
+
+  // Race goal claims (race mode only). One action per claimable card while the
+  // player has workers in supply (fromIslandId: null); once the supply is empty,
+  // one action per island the player has a worker on, since which worker pays
+  // is then the player's choice.
+  if (canSideAction && raceMode) {
+    const payouts = getRaceGoalPayouts(gameState.players.length);
+    (gameState.raceGoals || []).forEach((card, goalIndex) => {
+      if (getRaceGoalClaimBlock(gameState, playerId, goalIndex) !== null) return;
+      const vp = payouts[card.claims.length];
+      if ((player.workersInPersonalSupply || 0) > 0) {
+        actions.push({
+          type: 'claimRaceGoal',
+          goalIndex,
+          fromIslandId: null,
+          description: `Claim race goal ${card.name} (${vp} VP)`,
+        });
+        return;
+      }
+      for (const islandId in gameState.islands) {
+        if ((gameState.islands[islandId].workers[playerId] || 0) < 1) continue;
+        actions.push({
+          type: 'claimRaceGoal',
+          goalIndex,
+          fromIslandId: islandId,
+          description: `Claim race goal ${card.name} (${vp} VP) with a worker from ${islandId}`,
+        });
+      }
+    });
   }
 
   // Private goal completion - completed goals are spliced out of privateGoals,

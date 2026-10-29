@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "npx http-server -p 8080 -c-1",
-    "test": "node tests/rules-check.mjs && node tests/goals-check.mjs && node tests/sim-checks.mjs && node tests/smoke.mjs",
+    "test": "node tests/rules-check.mjs && node tests/goals-check.mjs && node tests/race-goals-check.mjs && node tests/sim-checks.mjs && node tests/smoke.mjs",
     "test:rules": "node tests/rules-check.mjs",
     "sim:check": "node tests/sim-checks.mjs",
     "sim:audit": "node tests/sim/audit-switches.mjs",

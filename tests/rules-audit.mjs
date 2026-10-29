@@ -1964,8 +1964,10 @@ check('SETUP', 'starting workers match the starter count and the two-player spli
         `${playerCount}p: ${player.name} starts with ${offStarter} workers off the starter island(s)`);
 
       // A player always OWNS 12, however the split falls.
-      assert.strictEqual(onBoard + player.workersInPersonalSupply, 12,
-        `${playerCount}p: ${player.name} owns ${onBoard + player.workersInPersonalSupply} workers in total, expected 12`);
+      // Race mode adds a third place a worker can be: on a race goal card.
+      const owned = onBoard + player.workersInPersonalSupply + (player.workersOnGoals || 0);
+      assert.strictEqual(owned, 12,
+        `${playerCount}p: ${player.name} owns ${owned} workers in total, expected 12`);
     }
   }
 });
