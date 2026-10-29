@@ -23,6 +23,8 @@
 //   lost race   a hold that ended with the card's space no better than when the
 //               hold began because an opponent took the space first: the bot
 //               claimed a lower payout, or the card filled up and it got nothing.
+//   (A hold is also released when the player is "stuck": no build, festival, fish
+//   or Prosperity on the menu, so only Move 3 is left. See isStuckInRace().)
 //   never cashed a hold still open when the game ended with space left on the
 //               card - VP the bot sat on and never took.
 //
@@ -104,6 +106,33 @@ function unitChecks() {
     // near the end: one Sorin left
     st.sorinSupply = 1;
     unit('near end (1 Sorin left) -> claim', heuristic.getRaceGoalHold(st, 0, 0).reason === 'near-end');
+  }
+
+  // 1b. Stuck: nothing to build, no fish, no coins - the hold is released.
+  {
+    const st = setup(2, ['seven_floors']);
+    const ns = nonStarters(st);
+    floors(st, ns[0].id, [0, 0, 0, 0]); floors(st, ns[1].id, [0, 0, 0]);
+    // every island the player stands on is closed (festival held), no coins, no fish
+    for (const i of Object.values(st.islands)) i.workers = {};
+    const open = ns[4], closed = ns[5];
+    closed.pagoda.sorinCapped = true;
+    closed.workers[0] = 2;
+    st.players[0].coins = 0;
+    st.players[0].fish = 0;
+    unit('stuck: nothing productive is legal',
+         getValidActions(st, 0).every(a => ['move3', 'claimRaceGoal', 'endTurn'].includes(a.type)));
+    // one stuck turn is not enough; three own turns running release it
+    const seen = [];
+    for (let t = 1; t <= 3; t++) { st.turnCount = t; seen.push(heuristic.getRaceGoalHold(st, 0, 0).hold); }
+    unit('stuck: held for the first two stuck turns, released on the third',
+         seen[0] && seen[1] && !seen[2] && heuristic.getRaceGoalHold(st, 0, 0).reason === 'stuck',
+         JSON.stringify(seen));
+    // give them somewhere to build: a worker on an open island -> a pagoda is legal -> hold again
+    open.workers[0] = 1;
+    st.turnCount = 4;
+    unit('not stuck with a pagoda available: hold again',
+         getValidActions(st, 0).some(a => a.type === 'pagoda') && heuristic.getRaceGoalHold(st, 0, 0).hold);
   }
 
   // 2. A worker card is claimed the moment the bot qualifies.

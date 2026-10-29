@@ -1145,7 +1145,63 @@ export function getRaceGoalHold(gameState, playerId, goalIndex) {
     return { hold: false, reason: 'last-space' };
   }
 
+  // A hold only makes sense while the game is going somewhere. A player who has
+  // had nothing to build, no festival, no fish and no Prosperity - Move 3 and the
+  // claim are all that is left - for RACE_STUCK_TURNS of their own turns running
+  // has nothing for the worker to be saved for, and in a position nobody can end
+  // the game from an unclaimed card is VP left on the table for ever. A single
+  // such turn is NOT enough: being briefly broke is routine, and releasing on it
+  // measured as dissolving the hold altogether (holds 11.9 -> 1.4 per game at 2p).
+  if (stuckForTurns(gameState, playerId) >= RACE_STUCK_TURNS) {
+    return { hold: false, reason: 'stuck' };
+  }
+
   return { hold: true, reason: 'holding' };
+}
+
+/** Own turns in a row (as seen by the hold rule) with only Move 3 on the menu. */
+const RACE_STUCK_TURNS = 3;
+const stuckMemory = new WeakMap();   // gameState -> Map<playerId, { turn, count }>
+
+/**
+ * How many consecutive turns of this player's - each counted once, at the first
+ * time the hold rule is asked about it - have found them stuck. Not stored on the
+ * state (the undo system snapshots it), same as the Move 3 layout memory. Reset
+ * to 0 the first time a turn finds them with something to do.
+ */
+function stuckForTurns(gameState, playerId) {
+  let perPlayer = stuckMemory.get(gameState);
+  if (!perPlayer) { perPlayer = new Map(); stuckMemory.set(gameState, perPlayer); }
+  const turn = gameState.turnCount;
+  const memo = perPlayer.get(playerId) || { turn: -1, count: 0 };
+  if (memo.turn !== turn) {
+    memo.count = isStuckInRace(gameState, playerId) ? memo.count + 1 : 0;
+    memo.turn = turn;
+    perPlayer.set(playerId, memo);
+  }
+  return memo.count;
+}
+
+/**
+ * RACE MODE ONLY. Is this player in a position where Move 3 (and a claim) is all
+ * the engine will let them do - no bridge, pagoda, festival, Lucky Fish or
+ * Prosperity on the menu?
+ *
+ * Classic has a second exit from such a position (the 'all public goals claimed'
+ * end trigger); race mode does not, so a pair of players who have run out of
+ * coins, tokens or reachable building sites can shuffle until the turn cap.
+ * Measured at 2p over 3,000 jittered games: 1 capped game in classic, 9 in race.
+ * Used for two things, both about not wasting such a position: the hold rule
+ * releases once it has lasted RACE_STUCK_TURNS turns (stuckForTurns, above) and
+ * Move 3 gets a push towards a place where a pagoda can be built, immediately
+ * (see scoreWorkerStep). Always false in classic, so classic play is
+ * untouched. getValidActions() answers for the player whose turn it is; it is
+ * only asked of the player deciding.
+ */
+const STUCK_PRODUCTIVE_TYPES = ['bridge', 'pagoda', 'festival', 'luckyFish', 'spendLuckyFish', 'prosperity'];
+function isStuckInRace(gameState, playerId) {
+  if (!isRaceMode(gameState)) return false;
+  return !getValidActions(gameState, playerId).some(a => STUCK_PRODUCTIVE_TYPES.includes(a.type));
 }
 
 /** Worker cost of a claim, by what is left in the personal supply. */
@@ -1937,9 +1993,10 @@ export function planWorkerMoves(gameState, playerId, maxMoves = 3) {
   // forth for ever and the game never terminates. Observed, not theoretical.
   const vacated = {};
   const filled = {};
+  const stuck = isStuckInRace(gameState, playerId);
 
   for (let i = 0; i < maxMoves; i++) {
-    const step = bestWorkerStep(gameState, playerId, network, workers, coins, vacated, filled);
+    const step = bestWorkerStep(gameState, playerId, network, workers, coins, vacated, filled, stuck);
     if (!step) break;
     // Always plan the first movement, so move3 stays on the menu and simply
     // scores badly when the board offers nothing worth doing. Extra movements
@@ -1958,7 +2015,7 @@ export function planWorkerMoves(gameState, playerId, maxMoves = 3) {
   return movements.length > 0 ? { movements, value } : null;
 }
 
-function bestWorkerStep(gameState, playerId, network, workers, coins, vacated, filled) {
+function bestWorkerStep(gameState, playerId, network, workers, coins, vacated, filled, stuck = false) {
   let best = null;
 
   for (const from in workers) {
@@ -1973,7 +2030,7 @@ function bestWorkerStep(gameState, playerId, network, workers, coins, vacated, f
       // The worker cap applies to the DESTINATION only; pass-through is free.
       if (!hasRoomForWorker(gameState, workers, option.to)) continue;
 
-      const value = scoreWorkerStep(gameState, playerId, network, workers, from, option);
+      const value = scoreWorkerStep(gameState, playerId, network, workers, from, option, stuck);
       if (!best || value > best.value) {
         best = { from, to: option.to, path: option.path, toll: option.toll, value };
       }
@@ -1983,7 +2040,7 @@ function bestWorkerStep(gameState, playerId, network, workers, coins, vacated, f
   return best;
 }
 
-function scoreWorkerStep(gameState, playerId, network, workers, from, option) {
+function scoreWorkerStep(gameState, playerId, network, workers, from, option, stuck = false) {
   const to = option.to;
   const mineAtFrom = workers[from][playerId] || 0;
   const mineAtTo = workers[to][playerId] || 0;
@@ -2044,6 +2101,17 @@ function scoreWorkerStep(gameState, playerId, network, workers, from, option) {
     }
   }
 
+  // RACE MODE, stuck (see isStuckInRace): the worker is standing on islands where
+  // nothing can be built, and the only way out is to walk to one where something
+  // can. The ordinary terms price that at nothing - a small empty island is worth
+  // LESS than the large finished one being left - so the bot shuffled between its
+  // dead islands for ever (seed 9843: three free bridges away from an empty small
+  // island, 600 turns). Worth about one pagoda floor; only fires while stuck, and
+  // only for a player who still has floors to place.
+  if (stuck && !destinationSpent && canBuildPagodaOn(gameState, playerId, to)) {
+    value += RACE_UNSTICK_PAGODA_VP;
+  }
+
   // Never walk off an island entirely - presence is what lets us act there.
   // Unless the island is spent, in which case the worker is doing nothing but
   // standing on a monument and leaving is the whole point.
@@ -2052,6 +2120,19 @@ function scoreWorkerStep(gameState, playerId, network, workers, from, option) {
   }
 
   return value;
+}
+
+/** What reaching a buildable island is worth to a player with nothing else to do. */
+const RACE_UNSTICK_PAGODA_VP = 3;
+
+/** Could a worker standing on this island build a pagoda floor right now? */
+function canBuildPagodaOn(gameState, playerId, islandId) {
+  const player = gameState.players[playerId];
+  const island = gameState.islands[islandId];
+  return Boolean(player && island && !island.isStarter
+    && (player.pagodaFloorsRemaining || 0) > 0
+    && !island.pagoda.sorinCapped
+    && island.pagoda.floors.length < 5);
 }
 
 /**
