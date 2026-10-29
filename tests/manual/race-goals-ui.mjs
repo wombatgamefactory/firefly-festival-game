@@ -4,6 +4,11 @@
  *
  *   node tests/manual/race-goals-ui.mjs [--skip-bots]
  *
+ * Race cards render in ART mode when images/goal_race_<slug>.png exists, else as an
+ * HTML fallback. The checks are mode-aware (they count claim markers in either
+ * look). Pass --no-art to block the art requests and cover the fallback path too;
+ * its screenshots go to test-results/race-goals-noart/.
+ *
  * Optional: set RACE_ART_PLACEHOLDER to a 1264x836 PNG to also check the art
  * overlay alignment (the png is served for every goal_race_*.png request).
  */
@@ -13,7 +18,8 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const OUT = path.resolve(here, '../../test-results/race-goals');
+const noArt = process.argv.includes('--no-art');
+const OUT = path.resolve(here, noArt ? '../../test-results/race-goals-noart' : '../../test-results/race-goals');
 mkdirSync(OUT, { recursive: true });
 const URL = process.env.FF_URL || 'http://localhost:8080';
 const skipBots = process.argv.includes('--skip-bots');
@@ -32,6 +38,8 @@ const browser = await chromium.launch({ headless: true });
 async function newPage({ fastBots = false, art = null } = {}) {
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
   const page = await context.newPage();
+  // 'art' unless the art is blocked; a placeholder served over a block counts as art
+  page.cardMode = noArt && !art ? 'fallback' : 'art';
   page.consoleErrors = [];
   page.missingArt = [];
   page.on('console', msg => {
@@ -54,6 +62,9 @@ async function newPage({ fastBots = false, art = null } = {}) {
       window.setTimeout = (fn, ms, ...rest) => real(fn, ms === 800 ? 0 : ms, ...rest);
     });
   }
+  if (noArt) {
+    await page.route('**/images/goal_race_*.png', route => route.fulfill({ status: 404, body: '' }));
+  }
   if (art) {
     await page.route('**/images/goal_race_*.png', route => route.fulfill({ path: art }));
   }
@@ -74,9 +85,31 @@ async function startGame(page, { types, race = true }) {
   if ((await box.isChecked()) !== race) await page.locator('label[for="raceGoals"]').click();
   await page.click('#startButton');
   await page.waitForSelector('#rightPanel .ff-goal-section');
+  if (race) await settle(page);
 }
 
 const state = (page, fn, arg) => page.evaluate(fn, arg);
+
+// ---- Mode-aware helpers ------------------------------------------------------
+// A card is drawn either as art (claimants = .ff-race-art-worker overlays on the
+// printed circles, absent space = .ff-race-art-void) or as the HTML fallback
+// (.ff-race-space--claimed / .ff-race-space--void). The art is probed once per page
+// load and swapped in by a redraw, so a count taken too early would see the wrong
+// look: settle() waits until all four Goal Zone cards are in the expected mode.
+const MARKERS = {
+  claimed: '#rightPanel .ff-race-space--claimed, #rightPanel .ff-race-art-worker',
+  void: '#rightPanel .ff-race-space--void, #rightPanel .ff-race-art-void',
+};
+const countClaimed = (page) => page.locator(MARKERS.claimed).count();
+const countVoid = (page) => page.locator(MARKERS.void).count();
+
+async function settle(page) {
+  const want = page.cardMode;
+  await page.waitForFunction(
+    (mode) => document.querySelectorAll(`#rightPanel .ff-race-card--${mode}`).length === 4
+      && document.querySelectorAll('#rightPanel .ff-race-card').length === 4,
+    want, { timeout: 8000 });
+}
 
 // ---------------------------------------------------------------- (a) setup
 if (!onlyBots) {
@@ -106,7 +139,7 @@ if (!onlyBots) {
   const cards = await page.locator('#rightPanel .ff-race-card').count();
   check('race game: 4 race cards in the Goal Zone', cards === 4, `${cards}`);
   check('race game: classic stacks not shown', (await page.locator('#rightPanel .ff-goal-stack:not(.ff-endgame-card)').count()) === 0);
-  const voids = await page.locator('#rightPanel .ff-race-space--void').count();
+  const voids = await countVoid(page);
   check('race game: 3rd space greyed on every card at 2 players', voids === 4, `${voids}`);
   check('race game: Public Goal button reads Race Goal', /Race Goal/.test(await page.locator('button[data-action="publicGoal"]').textContent()));
   const btnDisabled = await page.locator('button[data-action="publicGoal"]').isDisabled();
@@ -140,11 +173,12 @@ if (!onlyBots) {
     g.players[0].workersOnGoals = 1; g.players[1].workersOnGoals = 2; g.players[2].workersOnGoals = 3;
     window.fireflyUI.refresh();
   });
+  await settle(page);
   await page.screenshot({ path: `${OUT}/c-race-3p-claims.png` });
   await page.locator('#rightPanel .ff-goal-section--race').screenshot({ path: `${OUT}/c-race-3p-goal-zone.png` });
-  const claimed = await page.locator('#rightPanel .ff-race-space--claimed').count();
+  const claimed = await countClaimed(page);
   check('claims: 6 claimed spaces drawn at 3 players', claimed === 6, `${claimed}`);
-  check('claims: no greyed third space at 3 players', (await page.locator('#rightPanel .ff-race-space--void').count()) === 0);
+  check('claims: no greyed third space at 3 players', (await countVoid(page)) === 0);
   const note = await page.locator('.ff-pstat--workers .ff-pstat-note').allTextContents();
   check('claims: player panel shows workers on goals', note.length === 3, note.join(' / '));
   check('claims: no console errors', page.consoleErrors.length === 0, page.consoleErrors.join(' | '));
@@ -152,8 +186,9 @@ if (!onlyBots) {
 }
 
 // -------------------------- (c2) art mode: overlay alignment on placeholder art
-if (!onlyBots && process.env.RACE_ART_PLACEHOLDER) {
-  const page = await newPage({ art: process.env.RACE_ART_PLACEHOLDER });
+// Runs against the real art (art mode), or the placeholder when RACE_ART_PLACEHOLDER is set.
+if (!onlyBots && (!noArt || process.env.RACE_ART_PLACEHOLDER)) {
+  const page = await newPage({ art: process.env.RACE_ART_PLACEHOLDER || null });
   await startGame(page, { types: ['human', 'easy'], race: true });
   await state(page, () => {
     const g = window.fireflyUI.getGameState();
@@ -161,7 +196,7 @@ if (!onlyBots && process.env.RACE_ART_PLACEHOLDER) {
     g.raceGoals[1].claims.push({ playerId: 1, vp: 12, space: 0 });
     window.fireflyUI.refresh();
   });
-  await page.waitForSelector('.ff-race-card--art', { timeout: 5000 });
+  await settle(page);
   await page.waitForTimeout(300);
   await page.locator('#rightPanel .ff-goal-section--race').screenshot({ path: `${OUT}/c2-race-art-overlay.png` });
   check('art mode: art cards drawn when the image loads', (await page.locator('#rightPanel .ff-race-card--art').count()) === 4);
@@ -229,7 +264,8 @@ if (!onlyBots) {
     after.supply === before.supply - 1 && after.onGoals === before.onGoals + 1, JSON.stringify(after));
   check('claim flow: side action spent and mode closed', after.side === true && after.mode === null);
   await page.locator('#rightPanel .ff-goal-section--race').screenshot({ path: `${OUT}/e-claim-after-goal-zone.png` });
-  check('claim flow: Goal Zone shows the claimant', (await page.locator('#rightPanel .ff-race-space--claimed').count()) === 1);
+  await settle(page);
+  check('claim flow: Goal Zone shows the claimant', (await countClaimed(page)) === 1, `${await countClaimed(page)} marker(s)`);
 
   // Cancel path: a second game turn is not needed - check Esc closes the modal
   check('claim flow: no console errors', page.consoleErrors.length === 0, page.consoleErrors.join(' | '));
