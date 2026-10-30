@@ -305,7 +305,7 @@ export function renderRaceGoalsSection(gameState) {
     <section class="ff-goal-section ff-goal-section--public ff-goal-section--race">
       <h3 class="ff-goal-section-head">
         <img class="ff-goal-section-icon" src="images/icons/goal_public.png" alt="" />
-        <span class="ff-goal-section-title">Race Goals</span>
+        <span class="ff-goal-section-title">Public Goals</span>
         <span class="ff-goal-section-tag">shared</span>
       </h3>
       <div class="ff-goal-zone-note">
@@ -360,7 +360,7 @@ export function renderRaceGoalPanel(gameState, container, pickedIndex = null) {
       .join('');
     inner = `
       <div class="ff-action-panel-note">
-        <strong>Claim</strong> a race goal you have met: one of your workers goes onto the
+        <strong>Claim</strong> a public goal you have met: one of your workers goes onto the
         card, and you score the VP of the next free space at once. You may claim each card
         once. That is your <strong>side action</strong> - one goal per turn, public or private.
         ${supply > 0
@@ -378,7 +378,7 @@ export function renderRaceGoalPanel(gameState, container, pickedIndex = null) {
   container.innerHTML = `
     <div class="ff-action-panel">
       <div class="ff-action-panel-header">
-        <span class="ff-action-panel-title">Claim a Race Goal</span>
+        <span class="ff-action-panel-title">Claim a Public Goal</span>
         <span class="ff-move-coins">Side action - your main action is untouched</span>
       </div>
       ${inner}
@@ -405,19 +405,19 @@ export function attachRaceGoalHandlers(container, onPlayerAction) {
  */
 export function getRaceGoalButtonReason(gameState, player) {
   const cards = gameState.raceGoals || [];
-  if (cards.length === 0) return 'There are no race goals in this game';
+  if (cards.length === 0) return 'There are no public goals in this game';
   if (cards.every(card => card.claims.length >= getRaceGoalPayouts(gameState.players.length).length)) {
-    return 'Every race goal is fully claimed';
+    return 'Every public goal is fully claimed';
   }
   const blocks = cards.map((card, i) => getRaceGoalClaimBlock(gameState, player.id, i));
   if (blocks.every(b => b !== null)) {
     if (blocks.every(b => b && b.startsWith('You have already claimed'))) {
-      return 'You have already claimed every race goal';
+      return 'You have already claimed every public goal';
     }
     if (blocks.some(b => b === 'No worker to place on the goal')) {
       return 'No worker to place on a goal - you have none in supply or on an island';
     }
-    return 'No race goal is met yet - see the Goal Zone for how close you are';
+    return 'No public goal is met yet - see the Goal Zone for how close you are';
   }
   return null;
 }

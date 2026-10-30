@@ -66,7 +66,7 @@ export function renderSetupScreen(container, onGameStart) {
               <input type="checkbox" id="raceGoals" class="ff-setup__switch-input" checked />
               <span class="ff-setup__switch-track" aria-hidden="true"><span class="ff-setup__switch-thumb"></span></span>
               <span class="ff-setup__switch-text">
-                <strong id="raceGoalsTitle">Race goals <em class="ff-setup__new-tag">new</em></strong>
+                <strong id="raceGoalsTitle">Public goals <em class="ff-setup__new-tag">new</em></strong>
                 <small id="raceGoalsHint"></small>
               </span>
             </label>
@@ -151,11 +151,11 @@ export function renderSetupScreen(container, onGameStart) {
   function updateGoalModeText() {
     const race = raceGoalsToggle.checked;
     raceGoalsTitle.innerHTML = race
-      ? 'Race goals <em class="ff-setup__new-tag">new</em>'
-      : 'Classic goals';
+      ? 'Public goals <em class="ff-setup__new-tag">new</em>'
+      : 'Classic public goals';
     raceGoalsHint.textContent = race
-      ? 'Race: 4 goals, first to claim scores most, claiming costs a worker.'
-      : 'Classic: 4 stacks of 6 goals, climbing in difficulty; claiming is free.';
+      ? '4 goals, first to claim scores most, claiming costs a worker.'
+      : '4 stacks of 6 goals, climbing in difficulty; claiming is free.';
   }
   raceGoalsToggle.addEventListener('change', updateGoalModeText);
   updateGoalModeText();

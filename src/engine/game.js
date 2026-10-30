@@ -1316,7 +1316,7 @@ export function isRaceMode(gameState) {
  * card) and the bot.
  */
 export function getRaceGoalClaimBlock(gameState, playerId, goalIndex) {
-  if (!isRaceMode(gameState)) return 'This game does not use race goals';
+  if (!isRaceMode(gameState)) return 'This game uses the classic public goals';
   const card = (gameState.raceGoals || [])[goalIndex];
   if (!card) return 'Invalid race goal index';
   if (card.claims.some(claim => String(claim.playerId) === String(playerId))) {
@@ -1362,7 +1362,7 @@ export function getRaceGoalClaimBlock(gameState, playerId, goalIndex) {
 export function claimRaceGoal(gameState, goalIndex, fromIslandId = null) {
   const player = gameState.players[gameState.currentPlayerIndex];
 
-  requireSideAction(gameState, 'claim a race goal');
+  requireSideAction(gameState, 'claim a public goal');
 
   if (!isRaceMode(gameState)) {
     throw new Error('This game uses classic public goals - claimRaceGoal() is race mode only');
@@ -2420,7 +2420,7 @@ export function getValidActions(gameState, playerId) {
           type: 'claimRaceGoal',
           goalIndex,
           fromIslandId: null,
-          description: `Claim race goal ${card.name} (${vp} VP)`,
+          description: `Claim public goal ${card.name} (${vp} VP)`,
         });
         return;
       }
@@ -2430,7 +2430,7 @@ export function getValidActions(gameState, playerId) {
           type: 'claimRaceGoal',
           goalIndex,
           fromIslandId: islandId,
-          description: `Claim race goal ${card.name} (${vp} VP) with a worker from ${islandId}`,
+          description: `Claim public goal ${card.name} (${vp} VP) with a worker from ${islandId}`,
         });
       }
     });

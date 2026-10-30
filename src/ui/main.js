@@ -18,7 +18,9 @@ import {
   spendLuckyFish,
   prosperity,
   autoPlaceOwedRecruits,
+  getWinners,
 } from '../engine/game.js';
+import { trackGameStart, trackGameEnd, installAbandonTracking } from './analytics.js';
 import { PROSPERITY, LUCKY_FISH_COSTS } from '../engine/rules.js';
 import {
   getIslandWorkerCap,
@@ -130,6 +132,7 @@ async function main() {
   // Start listening before anything else can go wrong, so a failure during the
   // very first render still lands in the event log.
   installErrorCapture();
+  installAbandonTracking(() => gameState);
 
   // A CLOSURE, not a snapshot: every one of these bindings is reassigned as the
   // player clicks, and the report has to see them as they are at capture time.
@@ -180,6 +183,8 @@ function onGameStart(playerConfigs, options = {}) {
       aiDifficulty: p.aiDifficulty ?? null,
     })),
   });
+
+  trackGameStart(gameState);
 
   // Render game screen
   const app = document.getElementById('app');
@@ -962,7 +967,7 @@ function enterSideActionMode(actionType) {
 
   const messages = {
     publicGoal: isRaceMode(gameState)
-      ? 'Pick a race goal you have met - claiming puts one of your workers on the card '
+      ? 'Pick a public goal you have met - claiming puts one of your workers on the card '
         + 'and scores the next free space at once. Claimable cards are highlighted.'
       : 'Pick a public goal stack whose condition you meet - met stacks are highlighted in the Goal Zone.',
     privateGoal: 'Reveal a private goal you have met to score its VP. One goal a turn, '
@@ -1070,7 +1075,7 @@ function handleChooseRaceGoal(goalIndex) {
 
   const blocked = getRaceGoalClaimBlock(gameState, player.id, goalIndex);
   if (blocked) {
-    logEvent('ui', `Race goal refused: ${blocked}`, { goalIndex });
+    logEvent('ui', `Public goal refused: ${blocked}`, { goalIndex });
     alert(blocked);
     return;
   }
@@ -2142,6 +2147,8 @@ function showEndScreen() {
       ? gameState.players.map(p => ({ id: p.id, name: p.name, score: p.score }))
       : null,
   });
+
+  if (gameState) trackGameEnd(gameState, getWinners(gameState));
 
   const app = document.getElementById('app');
   renderEndScreen(app, gameState, onGameRestart);

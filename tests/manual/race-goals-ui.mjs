@@ -121,9 +121,11 @@ if (!onlyBots) {
   check('setup: race switch present and ON by default', await page.locator('#raceGoals').isChecked());
   const hint = await page.locator('#raceGoalsHint').textContent();
   check('setup: race helper text', /4 goals, first to claim scores most, claiming costs a worker/.test(hint), hint);
+  const onTitle = await page.locator('#raceGoalsTitle').textContent();
+  check('setup: switch on reads Public goals (new)', /^Public goals\s*new$/.test(onTitle.trim()), onTitle.trim());
   await page.locator('label[for="raceGoals"]').click();
   await panel.screenshot({ path: `${OUT}/a-setup-classic.png` });
-  check('setup: switch off reads Classic', /Classic goals/.test(await page.locator('#raceGoalsTitle').textContent()));
+  check('setup: switch off reads Classic public goals', /Classic public goals/.test(await page.locator('#raceGoalsTitle').textContent()));
   await page.context().close();
 }
 
@@ -141,9 +143,13 @@ if (!onlyBots) {
   check('race game: classic stacks not shown', (await page.locator('#rightPanel .ff-goal-stack:not(.ff-endgame-card)').count()) === 0);
   const voids = await countVoid(page);
   check('race game: 3rd space greyed on every card at 2 players', voids === 4, `${voids}`);
-  check('race game: Public Goal button reads Race Goal', /Race Goal/.test(await page.locator('button[data-action="publicGoal"]').textContent()));
+  const goalBtnText = await page.locator('button[data-action="publicGoal"]').textContent();
+  check('race game: goal button reads Public Goal', /Public Goal/.test(goalBtnText) && !/Race/i.test(goalBtnText), goalBtnText.trim());
+  // Player-facing name is "Public goal" (Dean, 29/10/2026) - "race" is the internal name only.
+  const bodyText = await page.locator('body').innerText();
+  check('race game: no player-facing "race goal" text on screen', !/race goal/i.test(bodyText));
   const btnDisabled = await page.locator('button[data-action="publicGoal"]').isDisabled();
-  check('race game: Race Goal button disabled at turn 1 (nothing met)', btnDisabled);
+  check('race game: Public Goal button disabled at turn 1 (nothing met)', btnDisabled);
   await page.screenshot({ path: `${OUT}/b-race-2p-in-progress.png` });
   await page.locator('#rightPanel .ff-goal-section--race').screenshot({ path: `${OUT}/b-race-2p-goal-zone.png` });
   // Bug reports must carry the race cards and the goal mode
@@ -239,7 +245,7 @@ if (!onlyBots) {
     g.raceGoals[0].condition = { metric: 'workersOnIslands', op: '>=', value: 1 };
     window.fireflyUI.refresh();
   });
-  check('claim flow: Race Goal button enabled once a card is met',
+  check('claim flow: Public Goal button enabled once a card is met',
     !(await page.locator('button[data-action="publicGoal"]').isDisabled()));
   await page.click('button[data-action="publicGoal"]');
   await page.waitForSelector('#actionPanel .ff-race-card');

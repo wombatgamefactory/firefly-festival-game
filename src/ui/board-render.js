@@ -702,8 +702,8 @@ function renderActionMenu(gameState, container, onPlayerAction) {
         { id: 'privateGoal', label: 'Private Goal', image: 'images/action_complete_goal_private.png',
           desc: 'Reveal one you have met for its VP · 1 goal a turn' },
         isRaceMode(gameState)
-          ? { id: 'publicGoal', label: 'Race Goal', image: 'images/action_complete_goal_public.png',
-              desc: 'Claim a race goal you have met · first scores most · costs one worker · 1 goal a turn' }
+          ? { id: 'publicGoal', label: 'Public Goal', image: 'images/action_complete_goal_public.png',
+              desc: 'Claim a public goal you have met · first scores most · costs one worker · 1 goal a turn' }
           : { id: 'publicGoal', label: 'Public Goal', image: 'images/action_complete_goal_public.png',
               desc: 'Claim the top card of a stack you have met · reveals a harder one · 1 goal a turn' },
         // BAL-29: the two fish buttons are deliberately adjacent and worded as a
@@ -2952,7 +2952,7 @@ function renderLeftPanel(gameState, container) {
         ...(isRaceMode(gameState) && player.workersOnGoals > 0
           ? { note: `+${player.workersOnGoals} goals`,
               title: `Workers in personal supply: ${player.workersInPersonalSupply} - `
-                + `${player.workersOnGoals} more sit on race goal cards` }
+                + `${player.workersOnGoals} more sit on public goal cards` }
           : { title: 'Workers in personal supply' }) },
       // The note only appears if this player owns fewer fish than the ladder is
       // long. Nothing lowers `fishMax` since BAL-17 deleted the fish sacrifice, so
@@ -3554,7 +3554,7 @@ export function renderEndScreen(container, gameState, onRestart) {
   // Who got which space of each race card, first claimant first
   const raceSummary = raceMode ? `
         <div class="ff-end-race">
-          <h2>Race goals</h2>
+          <h2>Public goals</h2>
           ${raceCards.map(card => `
           <div class="ff-end-race-card">
             <span class="ff-end-race-name">${card.name}</span>
@@ -3583,7 +3583,7 @@ export function renderEndScreen(container, gameState, onRestart) {
     if (raceMode) {
       const claimed = raceCards.flatMap(card => card.claims)
         .filter(claim => String(claim.playerId) === String(p.id));
-      detail.push(`Race goals: <strong>${claimed.reduce((sum, c) => sum + c.vp, 0)}</strong> VP`
+      detail.push(`Public goals: <strong>${claimed.reduce((sum, c) => sum + c.vp, 0)}</strong> VP`
         + ` (${claimed.length} claimed)`);
     }
     detail.push(`${p.coins || 0} coins`);
